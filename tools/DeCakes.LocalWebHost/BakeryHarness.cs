@@ -41,6 +41,9 @@ sealed class BakeryHarness(string directory, IServiceProvider services, MySqlTes
         if (command.Command == "bakeries")
             return new { ok = true, bakeries = bakeries.Select(entry => new { bakeryId = entry.Key, name = entry.Value.Name }) };
         if (command.Command == "request-metadata") return await RequestMetadataAsync(command.RequestId);
+        if (command.Command == "inbox-metadata") return await InboxMetadataAsync(command.BakeryId, command.RequestId);
+        if (command.Command is "attach-member" or "remove-member" or "verify-customer-email" or "set-bakery-status" or "set-subscription")
+            return await FixtureSetupAsync(command);
         var actor = bakeries.TryGetValue(command.BakeryId, out var bakery) ? bakery.OwnerId : throw new InvalidOperationException("Tiệm không thuộc fixture.");
         await using var scope = services.CreateAsyncScope();
         var quotes = scope.ServiceProvider.GetRequiredService<IQuoteService>();
@@ -70,6 +73,61 @@ sealed class BakeryHarness(string directory, IServiceProvider services, MySqlTes
         };
     }
 
+    private async Task<object> InboxMetadataAsync(long bakeryId, long requestId)
+    {
+        var parameters = new (string, object?)[] { ("@b", bakeryId), ("@r", requestId) };
+        return new
+        {
+            ok = true,
+            status = await fixture.AdminScalarAsync("SELECT status FROM request_bakeries WHERE design_request_id=@r AND bakery_id=@b", parameters),
+            responded = Convert.ToInt64(await fixture.AdminScalarAsync("SELECT COUNT(*) FROM request_bakeries WHERE design_request_id=@r AND bakery_id=@b AND responded_at IS NOT NULL", parameters)),
+        };
+    }
+
+    // Chỉ setup dữ liệu nghiệm thu trên database disposable, không phải luồng onboarding production. Không nhận hoặc ghi mật khẩu:
+    // tài khoản tiệm tự đăng ký qua Accounts thật, fixture chỉ gắn membership vào tiệm mẫu của lượt chạy.
+    private async Task<object> FixtureSetupAsync(HarnessCommand command)
+    {
+        var email = command.Email;
+        if (command.Command == "verify-customer-email")
+        {
+            await RequireOneAsync("UPDATE users SET email_verified_at=UTC_TIMESTAMP(3) WHERE email=@e AND system_role='customer'", ("@e", email));
+            return new { ok = true };
+        }
+        if (!bakeries.ContainsKey(command.BakeryId)) throw new InvalidOperationException("Tiệm không thuộc fixture.");
+        switch (command.Command)
+        {
+            case "attach-member":
+                if (command.MemberRole is not ("owner" or "staff")) throw new InvalidOperationException("Vai trò không hợp lệ.");
+                await RequireOneAsync(
+                    "INSERT INTO bakery_members (bakery_id, user_id, member_role) SELECT @b, id, @m FROM users WHERE email=@e AND system_role='bakery'",
+                    ("@b", command.BakeryId), ("@m", command.MemberRole), ("@e", email));
+                break;
+            case "remove-member":
+                await RequireOneAsync(
+                    "UPDATE bakery_members m JOIN users u ON u.id=m.user_id SET m.status='removed' WHERE m.bakery_id=@b AND u.email=@e",
+                    ("@b", command.BakeryId), ("@e", email));
+                break;
+            case "set-bakery-status":
+                if (command.ProfileStatus is not ("active" or "suspended")) throw new InvalidOperationException("Trạng thái không hợp lệ.");
+                await RequireOneAsync("UPDATE bakeries SET profile_status=@s WHERE id=@b", ("@s", command.ProfileStatus), ("@b", command.BakeryId));
+                break;
+            case "set-subscription":
+                var now = DateTime.UtcNow;
+                await RequireOneAsync("UPDATE bakery_subscription_periods SET starts_at=@s, ends_at=@e WHERE bakery_id=@b",
+                    ("@s", now.AddDays(-30)), ("@e", command.SubscriptionActive == true ? now.AddDays(30) : now.AddDays(-1)), ("@b", command.BakeryId));
+                break;
+        }
+        return new { ok = true };
+    }
+
+    private async Task RequireOneAsync(string sql, params (string Name, object? Value)[] parameters)
+    {
+        await using var connection = await fixture.AdminFactory.OpenConnectionAsync();
+        await using var command = MySqlTestDatabase.Command(connection, sql, parameters);
+        if (await command.ExecuteNonQueryAsync() == 0) throw new InvalidOperationException("Không có dòng nào khớp.");
+    }
+
     private static object Quote(SaveQuoteResult result) => result switch
     {
         SaveQuoteResult.Saved saved => new { ok = true, quote = saved.Quote },
@@ -89,7 +147,7 @@ sealed class BakeryHarness(string directory, IServiceProvider services, MySqlTes
     private sealed record HarnessCommand(
         string Command, long BakeryId, long RequestId, long? QuoteId, long? OrderId, decimal? Price, string? SizeDescription, int? Servings,
         string? Flavor, string? DecorationDescription, string? InscriptionText, string? Note, string? EstimatedPickupAt, string? ValidUntil,
-        string? Decision, string? Reason)
+        string? Decision, string? Reason, string? Email, string? MemberRole, string? ProfileStatus, bool? SubscriptionActive)
     {
         public QuoteInput ToInput() => new(Price, SizeDescription, Servings, Flavor, DecorationDescription, InscriptionText, Note, EstimatedPickupAt, ValidUntil, null);
     }
