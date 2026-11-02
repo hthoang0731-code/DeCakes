@@ -20,7 +20,8 @@ using MySqlConnector;
 var root = new DirectoryInfo(AppContext.BaseDirectory);
 while (root is not null && !File.Exists(Path.Combine(root.FullName, "DeCakes.slnx"))) root = root.Parent;
 var repository = root?.FullName ?? throw new InvalidOperationException("Không tìm thấy repository backend.");
-if (args.Length != 2 || !int.TryParse(args[1], out var parentPid))
+if (args.Length is not (2 or 3) || !int.TryParse(args[1], out var parentPid)
+    || (args.Length == 3 && args[2] != "--sample-catalog"))
     throw new InvalidOperationException("Công cụ này được khởi chạy bằng npm run dev:local trong FE.");
 var outputRoot = Path.GetFullPath(Path.Combine(repository, "TestResults", "local-web"));
 var outputDirectory = Path.GetFullPath(args[0]);
@@ -29,6 +30,7 @@ if (!outputDirectory.StartsWith(outputRoot + Path.DirectorySeparatorChar, String
     throw new InvalidOperationException("Thư mục chạy local không hợp lệ.");
 Directory.CreateDirectory(outputDirectory);
 using var parent = Process.GetProcessById(parentPid);
+var sampleCatalog = args.Length == 3;
 var mysqlRoot = Path.GetFullPath(Path.Combine(repository, "..", ".local", "mysql84"));
 var mysqlDirectory = Directory.GetDirectories(mysqlRoot, "mysql-8.4.*-winx64")
     .OrderByDescending(path => Version.Parse(Path.GetFileName(path)[6..^7])).FirstOrDefault()
@@ -131,6 +133,23 @@ try
     finally { Environment.SetEnvironmentVariable(MySqlTestSettings.AdminConnectionVariable, previous); }
     if (!fixture.Available) throw new InvalidOperationException("Fixture is unavailable.");
 
+    // Tùy chọn rõ ràng, chỉ sau khi fixture xác minh MySQL/database disposable của lượt này.
+    // is_demo=false để đi qua đúng bộ lọc Catalog thật; tên luôn có [LOCAL TEST].
+    if (sampleCatalog)
+    {
+        var firstBakery = await fixture.SeedBakeryAsync("[LOCAL TEST] Tiệm Hoa", city: "TP. Hồ Chí Minh");
+        var secondBakery = await fixture.SeedBakeryAsync("[LOCAL TEST] Tiệm Mây", city: "Hà Nội");
+        var trialStart = DateTime.UtcNow.AddMinutes(-1);
+        await fixture.GrantAccessAsync(firstBakery, trialStart, trialStart.AddDays(30));
+        await fixture.GrantAccessAsync(secondBakery, trialStart, trialStart.AddDays(30));
+        if (Convert.ToInt64(await fixture.AdminScalarAsync(
+            "SELECT COUNT(*) FROM bakery_subscription_periods WHERE period_kind='trial' AND TIMESTAMPDIFF(MICROSECOND,starts_at,ends_at)=2592000000000")) != 2)
+            throw new InvalidOperationException("Sample trial duration guard failed.");
+        Console.WriteLine("Sample Catalog: 2 bakeries, exact thirty-day periods verified.");
+        await fixture.SeedCakeAsync(firstBakery, "[LOCAL TEST] Bánh hoa vani", referencePrice: 450000m,
+            flavor: "Vani", sizeLabel: "20 cm");
+    }
+
     var backendPassword = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
     await using (var connection = new MySqlConnection(administrator.ConnectionString))
     {
@@ -183,6 +202,7 @@ try
     await File.WriteAllTextAsync(Path.Combine(outputDirectory, "manifest.json"), JsonSerializer.Serialize(new {
         ApiOrigin = $"https://localhost:{apiPort}", FrontendOrigin = "https://localhost:5174", MysqlPort = mysqlPort,
         MailboxOrigin = $"https://localhost:{mailboxPort}", Kind = "decakes-disposable-local",
+        SampleCatalog = sampleCatalog,
         Database = fixture.DatabaseName, BackendUser = fixture.UserName, Pid = Environment.ProcessId,
         ServerVersion = fixture.ServerVersion, Target = "disposable-loopback-only", RealEmail = false,
     }, new JsonSerializerOptions { WriteIndented = true }));
@@ -196,6 +216,8 @@ try
         Version = await fixture.AdminScalarAsync("SELECT MAX(version) FROM schema_migrations"),
         SessionVersion = await fixture.AdminScalarAsync("SELECT MAX(session_version) FROM users"),
         LocalEmailCount = mailbox.Count,
+        RequestCount = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM design_requests"),
+        SentCount = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM request_bakeries"),
     };
     await File.WriteAllTextAsync(Path.Combine(outputDirectory, "FINAL_METADATA.json"), JsonSerializer.Serialize(summary));
     exitCode = 0;
