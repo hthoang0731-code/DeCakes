@@ -31,6 +31,7 @@ if (!outputDirectory.StartsWith(outputRoot + Path.DirectorySeparatorChar, String
 Directory.CreateDirectory(outputDirectory);
 using var parent = Process.GetProcessById(parentPid);
 var sampleCatalog = args.Length == 3;
+var harnessBakeries = new Dictionary<long, (string Name, long OwnerId)>();
 var mysqlRoot = Path.GetFullPath(Path.Combine(repository, "..", ".local", "mysql84"));
 var mysqlDirectory = Directory.GetDirectories(mysqlRoot, "mysql-8.4.*-winx64")
     .OrderByDescending(path => Version.Parse(Path.GetFileName(path)[6..^7])).FirstOrDefault()
@@ -148,6 +149,16 @@ try
         Console.WriteLine("Sample Catalog: 2 bakeries, exact thirty-day periods verified.");
         await fixture.SeedCakeAsync(firstBakery, "[LOCAL TEST] Bánh hoa vani", referencePrice: 450000m,
             flavor: "Vani", sizeLabel: "20 cm");
+        // Chủ tiệm không có mật khẩu: chỉ harness dùng làm actor, không đăng nhập được.
+        foreach (var (bakeryId, name) in new[] { (firstBakery, "[LOCAL TEST] Tiệm Hoa"), (secondBakery, "[LOCAL TEST] Tiệm Mây") })
+        {
+            var owner = await fixture.AdminExecuteAsync(
+                "INSERT INTO users (email, full_name, system_role, status) VALUES (@e, @n, 'bakery', 'active')",
+                ("@e", $"owner-{bakeryId}@local-test.example"), ("@n", "Chủ " + name));
+            await fixture.AdminExecuteAsync(
+                "INSERT INTO bakery_members (bakery_id, user_id, member_role) VALUES (@b, @u, 'owner')", ("@b", bakeryId), ("@u", owner));
+            harnessBakeries[bakeryId] = (name, owner);
+        }
     }
 
     var backendPassword = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
@@ -199,15 +210,26 @@ try
         return Results.Content(mailbox.Render(), "text/html; charset=utf-8");
     });
     await mailboxServer.StartAsync();
+    BakeryHarness? harness = null;
+    if (sampleCatalog)
+    {
+        var harnessDirectory = Path.Combine(outputDirectory, "harness");
+        Directory.CreateDirectory(harnessDirectory);
+        harness = new BakeryHarness(harnessDirectory, api.Services, fixture, harnessBakeries);
+    }
     await File.WriteAllTextAsync(Path.Combine(outputDirectory, "manifest.json"), JsonSerializer.Serialize(new {
         ApiOrigin = $"https://localhost:{apiPort}", FrontendOrigin = "https://localhost:5174", MysqlPort = mysqlPort,
         MailboxOrigin = $"https://localhost:{mailboxPort}", Kind = "decakes-disposable-local",
-        SampleCatalog = sampleCatalog,
+        SampleCatalog = sampleCatalog, BakeryHarness = sampleCatalog,
         Database = fixture.DatabaseName, BackendUser = fixture.UserName, Pid = Environment.ProcessId,
         ServerVersion = fixture.ServerVersion, Target = "disposable-loopback-only", RealEmail = false,
     }, new JsonSerializerOptions { WriteIndented = true }));
     Console.WriteLine("READY isolated API and MySQL; no persistent configuration changed.");
-    while (!File.Exists(stopFile) && !cancelled.IsCancellationRequested && !parent.HasExited) await Task.Delay(500);
+    while (!File.Exists(stopFile) && !cancelled.IsCancellationRequested && !parent.HasExited)
+    {
+        if (harness is not null) await harness.ProcessPendingAsync();
+        await Task.Delay(harness is null ? 500 : 100);
+    }
     var summary = new {
         UserCount = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM users"),
         CustomerCount = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM users WHERE system_role='customer'"),
@@ -218,13 +240,16 @@ try
         LocalEmailCount = mailbox.Count,
         RequestCount = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM design_requests"),
         SentCount = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM request_bakeries"),
+        QuoteCount = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM quotes"),
+        OrderCount = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM orders"),
+        RequestsWithMultipleOrders = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM (SELECT design_request_id FROM orders GROUP BY design_request_id HAVING COUNT(*) > 1) duplicated"),
     };
     await File.WriteAllTextAsync(Path.Combine(outputDirectory, "FINAL_METADATA.json"), JsonSerializer.Serialize(summary));
     exitCode = 0;
 }
 catch (Exception exception)
 {
-    Console.Error.WriteLine("Local frontend host failed: " + exception.GetType().Name);
+    Console.Error.WriteLine("Local frontend host failed: " + exception.GetType().Name + (exception is MySqlException mysql ? " " + mysql.Number : ""));
 }
 finally
 {
