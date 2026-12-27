@@ -123,7 +123,8 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
                   JOIN performance_schema.threads th ON th.PROCESSLIST_ID = t.trx_mysql_thread_id
                  WHERE t.trx_state = 'LOCK WAIT' AND th.PROCESSLIST_DB = @db
                 """, ("@db", database.DatabaseName))) > 0;
-            if (!waiting) await Task.Delay(20, Ct);
+            // InnoDB chỉ làm mới innodb_trx khi hơn 100 ms không ai đọc: dò nhanh hơn sẽ thấy mãi dữ liệu cũ.
+            if (!waiting) await Task.Delay(120, Ct);
         }
 
         Assert.True(waiting, "Thao tác không chờ khóa như kịch bản.");

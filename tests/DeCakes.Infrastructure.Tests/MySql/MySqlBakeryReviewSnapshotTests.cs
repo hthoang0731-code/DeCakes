@@ -117,7 +117,8 @@ public partial class MySqlBakeryOnboardingStoreTests
                     WHERE t.trx_state='LOCK WAIT' AND th.PROCESSLIST_DB=@db
                     """, ("@db", database.DatabaseName));
                 if (count > 0) { waiting = true; break; }
-                await Task.Delay(20);
+                // InnoDB refreshes innodb_trx only after 100 ms without readers; faster polling keeps seeing stale rows.
+                await Task.Delay(120);
             }
             Assert.True(waiting, "Review did not reach a verified database lock wait.");
             await using var update = new MySqlCommand("UPDATE bakery_subscriptions SET plan_id=@p WHERE bakery_id=@b", blocking, transaction);
