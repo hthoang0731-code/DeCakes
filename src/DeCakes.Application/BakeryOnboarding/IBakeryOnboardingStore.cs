@@ -39,11 +39,14 @@ public interface IBakeryOnboardingStore
 
     /// <summary>
     /// Admin xử lý hồ sơ pending_review dưới khóa dòng tiệm. Approve chuyển active và tạo trial nếu tiệm chưa từng có
-    /// (một lần/tiệm, UNIQUE ở database); yêu cầu sửa về draft; từ chối sang rejected. Luôn ghi sự kiện.
+    /// (một lần/tiệm, UNIQUE ở database); yêu cầu sửa về draft; từ chối sang rejected. Chỉ ghi sự kiện nếu snapshot
+    /// còn khớp dưới khóa; SnapshotChanged không ghi sự kiện/trial hay đổi trạng thái.
     /// </summary>
     Task<ReviewOutcome> ReviewAsync(
         long adminUserId, long bakeryId, string eventType, string? reason, DateTime now, TimeSpan trialLength,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken, string reviewVersion);
+
+    Task<AdminBakeryReviewContextDto?> FindReviewContextAsync(long bakeryId, CancellationToken cancellationToken);
 
     /// <summary>Null nếu tiệm không tồn tại.</summary>
     Task<IReadOnlyList<AdminReviewEventDto>?> ListReviewEventsAsync(long bakeryId, CancellationToken cancellationToken);
@@ -130,6 +133,7 @@ public enum ReviewOutcome
     BakeryNotFound,
     NotPendingReview,
     PlanNotSelected,
+    SnapshotChanged,
 }
 
 public enum RemoveMemberOutcome

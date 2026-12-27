@@ -372,6 +372,8 @@ Chi tiết hợp đồng, bảng lỗi, migration và kiểm chứng: [docs/ORDE
 
 ## Onboarding tiệm, staff và admin review
 
+**Cập nhật 03/11/2026:** admin đọc `GET /api/admin/bakeries/{id}/review-context` để xem hồ sơ, chủ tiệm/xác minh email, gói đã chọn và trial. `POST .../review` bắt buộc có `reviewVersion` từ snapshot đã xem; thiếu/sai dạng nhận 400, dữ liệu đã đổi nhận 409 `REVIEW_SNAPSHOT_CHANGED` và không ghi quyết định/trial. FE đã dùng snapshot này, đọc lại và yêu cầu xác nhận lại khi xung đột. Không đổi schema hay quy tắc owner được đổi gói khi chờ duyệt. Xem [hợp đồng và cơ chế khóa](docs/ADMIN_REVIEW_SNAPSHOT.md).
+
 Cần [V004](database/migrations/V004__bakery_onboarding.sql) + [grants](database/migrations/V004__bakery_onboarding.grants.sql) (thêm `rejected`, lịch sử review, danh mục gói, gói đã chọn, kỳ sử dụng, lời mời). **Đã áp dụng lên Aiven ngày 31/10/2026.** Bốn điều kiện độc lập: user (`status`, `system_role`), membership (`active`/`removed`, `owner`/`staff`), hồ sơ (`profile_status`), quyền gói (kỳ còn hạn). Mọi thao tác theo tiệm kiểm tra membership trong SQL; `bakeryId` trên route chỉ là tham số tra cứu. Tiệm không tồn tại/không phải thành viên → 404 `BAKERY_NOT_FOUND`; staff làm thao tác của owner → 403 `OWNER_REQUIRED`.
 
 | Endpoint | Ai | Ghi chú |

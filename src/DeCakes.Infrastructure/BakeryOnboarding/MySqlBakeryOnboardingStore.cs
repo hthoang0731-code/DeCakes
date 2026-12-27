@@ -14,7 +14,7 @@ namespace DeCakes.Infrastructure.BakeryOnboarding;
 /// rồi bakery_members/users; lời mời: bakery_invitations rồi users rồi bakery_members. Tư cách thành viên được kiểm tra
 /// trong SQL như sp_guard_active_bakery_member (user active, role bakery, membership active).
 /// </summary>
-public sealed class MySqlBakeryOnboardingStore(IMySqlConnectionFactory connectionFactory) : IBakeryOnboardingStore
+public sealed partial class MySqlBakeryOnboardingStore(IMySqlConnectionFactory connectionFactory) : IBakeryOnboardingStore
 {
     private const int SlugAttempts = 5;
 
@@ -257,12 +257,14 @@ public sealed class MySqlBakeryOnboardingStore(IMySqlConnectionFactory connectio
             return OwnerActionOutcome.PlanChangeNotAllowed;
         }
 
+        // A -> B -> A in one DATETIME(3) tick must still invalidate the review snapshot.
+        // Same-plan selection above is a no-op; each real change advances the existing timestamp by at least 1 ms.
         await using (var upsert = Command(connection, transaction,
                          """
                          INSERT INTO bakery_subscriptions (bakery_id, plan_id, selected_by_user_id, created_at, updated_at)
                          VALUES (@bakeryId, @planId, @userId, @now, @now) AS chosen
                          ON DUPLICATE KEY UPDATE plan_id = chosen.plan_id, selected_by_user_id = chosen.selected_by_user_id,
-                                                 updated_at = chosen.updated_at
+                                                 updated_at = GREATEST(chosen.updated_at, bakery_subscriptions.updated_at + INTERVAL 1000 MICROSECOND)
                          """,
                          ("@bakeryId", bakeryId), ("@planId", planId), ("@userId", userId), ("@now", now)))
         {
@@ -275,7 +277,7 @@ public sealed class MySqlBakeryOnboardingStore(IMySqlConnectionFactory connectio
 
     public async Task<ReviewOutcome> ReviewAsync(
         long adminUserId, long bakeryId, string eventType, string? reason, DateTime now, TimeSpan trialLength,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string reviewVersion)
     {
         await using var connection = await connectionFactory.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -290,6 +292,12 @@ public sealed class MySqlBakeryOnboardingStore(IMySqlConnectionFactory connectio
         if (status is null) return ReviewOutcome.BakeryNotFound;
         // Chỉ hồ sơ đang chờ duyệt; lần xử lý thứ hai (kể cả đồng thời, sau khi chờ khóa) thấy trạng thái đã đổi.
         if (status != BakeryProfileStatuses.PendingReview) return ReviewOutcome.NotPendingReview;
+
+        // Current locking reads after the bakery lock: selection/profile writes use the same parent lock.
+        // Related plan/owner rows are held FOR SHARE until the decision commits, never checked before the lock.
+        var context = await ReadReviewContextAsync(connection, transaction, bakeryId, lockRows: true, cancellationToken);
+        if (context is null || !string.Equals(context.ReviewVersion, reviewVersion, StringComparison.Ordinal))
+            return ReviewOutcome.SnapshotChanged;
 
         string newStatus;
         switch (eventType)

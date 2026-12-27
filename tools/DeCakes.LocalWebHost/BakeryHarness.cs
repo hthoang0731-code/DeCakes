@@ -42,6 +42,8 @@ sealed class BakeryHarness(string directory, IServiceProvider services, MySqlTes
             return new { ok = true, bakeries = bakeries.Select(entry => new { bakeryId = entry.Key, name = entry.Value.Name }) };
         if (command.Command == "request-metadata") return await RequestMetadataAsync(command.RequestId);
         if (command.Command == "inbox-metadata") return await InboxMetadataAsync(command.BakeryId, command.RequestId);
+        if (command.Command == "onboarding-metadata") return await OnboardingMetadataAsync(command.BakeryId);
+        if (command.Command is "seed-plan" or "set-plan-status" or "create-admin" or "attach-staff") return await OnboardingFixtureAsync(command);
         if (command.Command is "attach-member" or "remove-member" or "verify-customer-email" or "set-bakery-status" or "set-subscription")
             return await FixtureSetupAsync(command);
         var actor = bakeries.TryGetValue(command.BakeryId, out var bakery) ? bakery.OwnerId : throw new InvalidOperationException("Tiệm không thuộc fixture.");
@@ -82,6 +84,57 @@ sealed class BakeryHarness(string directory, IServiceProvider services, MySqlTes
             status = await fixture.AdminScalarAsync("SELECT status FROM request_bakeries WHERE design_request_id=@r AND bakery_id=@b", parameters),
             responded = Convert.ToInt64(await fixture.AdminScalarAsync("SELECT COUNT(*) FROM request_bakeries WHERE design_request_id=@r AND bakery_id=@b AND responded_at IS NOT NULL", parameters)),
         };
+    }
+
+    // Chỉ SELECT: đối chiếu kết quả của luồng onboarding chạy qua giao diện.
+    private async Task<object> OnboardingMetadataAsync(long bakeryId)
+    {
+        var parameters = new (string, object?)[] { ("@b", bakeryId) };
+        const string Trial = "FROM bakery_subscription_periods WHERE bakery_id=@b AND period_kind='trial'";
+        async Task<long> Count(string sql) => Convert.ToInt64(await fixture.AdminScalarAsync(sql, parameters));
+        return new
+        {
+            ok = true,
+            profileStatus = await fixture.AdminScalarAsync("SELECT profile_status FROM bakeries WHERE id=@b", parameters),
+            selectedPlan = await fixture.AdminScalarAsync("SELECT sp.code FROM bakery_subscriptions bs JOIN subscription_plans sp ON sp.id=bs.plan_id WHERE bs.bakery_id=@b", parameters),
+            trialPeriods = await Count($"SELECT COUNT(*) {Trial}"),
+            paidPeriods = await Count("SELECT COUNT(*) FROM bakery_subscription_periods WHERE bakery_id=@b AND period_kind<>'trial'"),
+            trialStartsAt = await fixture.AdminScalarAsync($"SELECT DATE_FORMAT(starts_at,'%Y-%m-%dT%H:%i:%s.%fZ') {Trial}", parameters),
+            trialEndsAt = await fixture.AdminScalarAsync($"SELECT DATE_FORMAT(ends_at,'%Y-%m-%dT%H:%i:%s.%fZ') {Trial}", parameters),
+            trialMicroseconds = await fixture.AdminScalarAsync($"SELECT TIMESTAMPDIFF(MICROSECOND,starts_at,ends_at) {Trial}", parameters),
+            reviewEvents = await Count("SELECT COUNT(*) FROM bakery_review_events WHERE bakery_id=@b"),
+            approvals = await Count("SELECT COUNT(*) FROM bakery_review_events WHERE bakery_id=@b AND event_type='approved'"),
+        };
+    }
+
+    // Setup cho nghiệm thu onboarding trên database disposable: danh mục gói, admin, staff. Không nhận mật khẩu và không ghi
+    // email_verified_at, profile_status, gói đã chọn hoặc kỳ sử dụng. Admin không có mật khẩu: tự đặt qua quên mật khẩu và hộp thư local.
+    private async Task<object> OnboardingFixtureAsync(HarnessCommand command)
+    {
+        switch (command.Command)
+        {
+            case "seed-plan":
+                return new
+                {
+                    ok = true,
+                    planId = await fixture.AdminExecuteAsync(
+                        "INSERT INTO subscription_plans (code, name, status, monthly_price, yearly_price) VALUES (@c, @n, 'active', @m, @y)",
+                        ("@c", command.PlanCode), ("@n", command.PlanName), ("@m", command.MonthlyPrice), ("@y", command.YearlyPrice)),
+                };
+            case "set-plan-status":
+                if (command.PlanStatus is not ("active" or "retired")) throw new InvalidOperationException("Trạng thái gói không hợp lệ.");
+                await RequireOneAsync("UPDATE subscription_plans SET status=@s WHERE code=@c", ("@s", command.PlanStatus), ("@c", command.PlanCode));
+                break;
+            case "create-admin":
+                await RequireOneAsync("INSERT INTO users (email, full_name, system_role, status) VALUES (@e, 'Quản trị viên local', 'admin', 'active')", ("@e", command.Email));
+                break;
+            case "attach-staff":
+                await RequireOneAsync(
+                    "INSERT INTO bakery_members (bakery_id, user_id, member_role) SELECT @b, id, 'staff' FROM users WHERE email=@e AND system_role='bakery'",
+                    ("@b", command.BakeryId), ("@e", command.Email));
+                break;
+        }
+        return new { ok = true };
     }
 
     // Chỉ setup dữ liệu nghiệm thu trên database disposable, không phải luồng onboarding production. Không nhận hoặc ghi mật khẩu:
@@ -147,7 +200,8 @@ sealed class BakeryHarness(string directory, IServiceProvider services, MySqlTes
     private sealed record HarnessCommand(
         string Command, long BakeryId, long RequestId, long? QuoteId, long? OrderId, decimal? Price, string? SizeDescription, int? Servings,
         string? Flavor, string? DecorationDescription, string? InscriptionText, string? Note, string? EstimatedPickupAt, string? ValidUntil,
-        string? Decision, string? Reason, string? Email, string? MemberRole, string? ProfileStatus, bool? SubscriptionActive)
+        string? Decision, string? Reason, string? Email, string? MemberRole, string? ProfileStatus, bool? SubscriptionActive,
+        string? PlanCode, string? PlanName, decimal? MonthlyPrice, decimal? YearlyPrice, string? PlanStatus)
     {
         public QuoteInput ToInput() => new(Price, SizeDescription, Servings, Flavor, DecorationDescription, InscriptionText, Note, EstimatedPickupAt, ValidUntil, null);
     }

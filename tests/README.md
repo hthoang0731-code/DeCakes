@@ -141,3 +141,57 @@ Kiểm chứng mới ngày 22/10/2026:
 - Không database: `PayOsPaymentGatewayTests` (chữ ký request/webhook so với giá trị tính độc lập bằng openssl, sửa dữ liệu làm chữ ký sai, `success`/`code` khác thành công không tính là đã trả, cấu hình thiếu/HTTP/placeholder coi như tắt và không gọi mạng, lỗi nhà cung cấp không lộ khóa); `BakeryOnboardingRulesTests` (slug, giới hạn trường, điều kiện gửi duyệt, chu kỳ tháng/năm theo lịch, giữ ngày còn lại).
 - API (store/cổng giả, service thật): đăng ký chủ tiệm cố định role, policy Bakery/Admin, user id từ phiên, CSRF, xác minh email trước gửi duyệt/mời staff/checkout, ánh xạ mã lỗi; tình trạng gói tính lúc đọc và hết đúng mốc; checkout không tạo giao dịch khi cổng tắt, lỗi nhà cung cấp → 502 và `failed`; không có đường kích hoạt ngoài webhook; webhook không cần CSRF nhưng cần chữ ký, các POST khác vẫn cần CSRF.
 - **Không chứng minh** Resend hay payOS thật: không có tài khoản, domain, merchant, giá; không gửi email hay thu tiền thật.
+
+## Admin review snapshot — 03/11/2026
+
+Hợp đồng, cơ chế khóa và phạm vi file: [ADMIN_REVIEW_SNAPSHOT](../docs/ADMIN_REVIEW_SNAPSHOT.md). Lượt này giữ nhánh `feature/bakery-onboarding-admin-review`, giữ thay đổi host/harness đã có, không stage/commit/push, không thay schema/grants/Accounts.
+
+Các lệnh đã chạy tại BE:
+
+```powershell
+dotnet build DeCakes.slnx --no-restore -m:1 -nr:false
+$savedTestAdmin = [Environment]::GetEnvironmentVariable('DECAKES_TEST_MYSQL_ADMIN', 'Process')
+try {
+    [Environment]::SetEnvironmentVariable('DECAKES_TEST_MYSQL_ADMIN', $null, 'Process')
+    dotnet test DeCakes.slnx --no-build --no-restore -m:1 -nr:false --verbosity minimal
+}
+finally {
+    [Environment]::SetEnvironmentVariable('DECAKES_TEST_MYSQL_ADMIN', $savedTestAdmin, 'Process')
+}
+```
+
+Khi runner đã thiết lập biến chỉ trong process tới MySQL disposable riêng (không dùng secret development):
+
+```powershell
+dotnet test tests/DeCakes.Infrastructure.Tests --no-build --no-restore -m:1 -nr:false --verbosity minimal
+```
+
+Kết quả mới:
+
+- Restore/build solution: PASS, 0 warning, 0 error (`dotnet restore DeCakes.slnx --disable-parallel -m:1 -nr:false`, sau đó build ở trên). LocalWebHost cũng restore/build PASS, 0 warning/error khi launcher dựng trong thư mục TestResults bên trong repository.
+- Không database: API 369 PASS, Application 274 PASS, Infrastructure 99 PASS; tổng 742 PASS, FAIL 0, SKIP 131 MySQL có chủ đích. Không dùng kết quả SKIP này để khẳng định SQL đúng.
+- MySQL thật 8.4.13: 230 PASS, FAIL 0, SKIP 0, gồm 99 kiểm tra không database + 131 persistence. Tổng 873 kiểm thử BE khác nhau PASS.
+- API mới: 401/403/200, no-store, DTO an toàn không hash/token, 404, thiếu/sai version 400 trước store, chuyển nguyên version xuống store và 409 `REVIEW_SNAPSHOT_CHANGED`. Các ca OpenAPI/onboarding cũ được cập nhật cho hợp đồng bắt buộc version.
+- Persistence mới: null khi chưa có gói/trial/sự kiện, owner active membership và email verification, không lộ staff, GET không ghi, trial đúng 30 ngày; gói A→B→A trong cùng mili giây; cả ba quyết định trên snapshot cũ không có side effect; resubmit cùng nội dung/timestamp, owner verified, giá danh mục đổi, marker của tiệm khác; quyết định đang chờ khóa phải so với gói mới sau khi khóa nhả. Xác minh LOCK WAIT thật qua information_schema/performance_schema, không thay bằng delay phỏng đoán.
+- Hai lượt MySQL thăm dò lần lượt 226/230 và 227/230: cấu hình runner ban đầu không bật rõ phần quan sát khóa, đồng thời tắt pooling khiến mở TLS từng truy vấn ảnh hưởng các deadline 1,5 giây của 3 ca Orders cũ. Runner cuối bật Performance Schema và dùng pooling mặc định; giữ nguyên assertion/deadline, toàn bộ 230/230 PASS. Không sửa code/test Orders.
+- Instance test dùng ZIP/binary có sẵn trong `.local/mysql84`, chữ ký Authenticode hợp lệ; datadir mới riêng, loopback/cổng ngẫu nhiên, TLS VerifyFull/require-secure-transport, X Plugin tắt, no-monitor. Sau mỗi lượt: 0 database/user test còn lại, shutdown đúng process, xóa đúng runtime/data/config/password tạm và khôi phục biến process; không xóa binary/TLS/data cũ.
+
+Các lệnh FE (tại FE, bằng chứng HTTP mock được tách với giao diện/MySQL thật):
+
+```powershell
+npm run typecheck
+npm run lint
+npm run build
+npm test
+npm run test:local-config
+npm exec playwright test e2e/onboarding.mocked.spec.ts
+npm run dev:local -- --sample-catalog
+npm run test:e2e:local -- e2e-local/bakeryOnboarding.spec.ts
+npm run dev:local:stop
+```
+
+- Typecheck/lint/build PASS; unit 349/349 PASS; local-config 9/9 PASS. Onboarding mock riêng 70/70 PASS; lượt đầu 3 ca mất mạng fail do mock chưa giữ endpoint GET detail cho WriteFlow, đã sửa fixture và chạy lại cả bộ.
+- Chrome onboarding mock: 12 PASS, 2 SKIP bàn phím mobile có chủ đích. Layout owner/gói/trial mới được kiểm tra desktop/mobile; ảnh Admin local được xem trực tiếp.
+- E2E onboarding local thật: 1 PASS, 0 FAIL/SKIP, 5,9 phút. Ca bổ sung qua giao diện: admin mở xác nhận ở gói A, owner đổi gói B khi pending_review, POST cũ nhận 409 `REVIEW_SNAPSHOT_CHANGED`, không có quyết định/trial mới, admin thấy lại dữ liệu mới và phải xác nhận lại. Sau đó hai admin cùng duyệt vẫn đúng `[200,409]`, một trial và bên thua không báo thành công. Không có 5xx, browser storage trống; giữ nguyên giới hạn auth/recovery và chờ Retry-After thật.
+- Metadata cuối lấy từ SQL trong host trước khi xóa: ReviewEventCount=8, TrialCount=4, TrialsWithWrongLength=0. Có 2 trial sample Catalog do fixture tạo; 2 trial còn lại từ admin duyệt qua giao diện. Không suy diễn 4 trial đều do onboarding.
+- Dọn host: launcher báo `Fixture cleanup: 0 databases, 0 test accounts remaining` và `Disposable MySQL/data/private environment cleaned`. Xác minh 0 thư mục mysql-disposable, 0 file harness, local-web.json không còn; script/runtime của bộ SQL riêng đã xóa. Chỉ giữ artifacts build/FINAL_METADATA và ảnh trong thư mục Git-ignore. Không chạy `e2e/live.spec.ts`, không dùng API7215/Aiven hoặc mail/payment thật.

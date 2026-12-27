@@ -243,6 +243,9 @@ try
         QuoteCount = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM quotes"),
         OrderCount = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM orders"),
         RequestsWithMultipleOrders = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM (SELECT design_request_id FROM orders GROUP BY design_request_id HAVING COUNT(*) > 1) duplicated"),
+        ReviewEventCount = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM bakery_review_events"),
+        TrialCount = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM bakery_subscription_periods WHERE period_kind='trial'"),
+        TrialsWithWrongLength = await fixture.AdminScalarAsync("SELECT COUNT(*) FROM bakery_subscription_periods WHERE period_kind='trial' AND TIMESTAMPDIFF(MICROSECOND,starts_at,ends_at)<>2592000000000"),
     };
     await File.WriteAllTextAsync(Path.Combine(outputDirectory, "FINAL_METADATA.json"), JsonSerializer.Serialize(summary));
     exitCode = 0;

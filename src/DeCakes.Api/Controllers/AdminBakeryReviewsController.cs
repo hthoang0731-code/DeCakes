@@ -17,8 +17,17 @@ namespace DeCakes.Api.Controllers;
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class AdminBakeryReviewsController(IBakeryReviewService reviews) : ControllerBase
 {
+    [HttpGet("review-context")]
+    [ProducesResponseType<AdminBakeryReviewContextDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Context(long bakeryId, CancellationToken cancellationToken) =>
+        await reviews.GetContextAsync(bakeryId, cancellationToken) is { } context
+            ? Ok(context)
+            : Coded(StatusCodes.Status404NotFound, "BAKERY_NOT_FOUND", "Không tìm thấy tiệm bánh.");
+
     /// <summary>
-    /// <c>{ decision: approve | request_changes | reject, reason }</c>; lý do bắt buộc khi yêu cầu sửa/từ chối. Approve bắt
+    /// <c>{ decision: approve | request_changes | reject, reason, reviewVersion }</c>; reviewVersion lấy từ GET review-context.
+    /// Lý do bắt buộc khi yêu cầu sửa/từ chối. Snapshot cũ trả 409 REVIEW_SNAPSHOT_CHANGED. Approve bắt
     /// đầu trial 30 ngày nếu tiệm chưa từng có trial. Chỉ hồ sơ pending_review; lần xử lý thứ hai nhận 409.
     /// </summary>
     [HttpPost("review")]
@@ -41,6 +50,7 @@ public sealed class AdminBakeryReviewsController(IBakeryReviewService reviews) :
             ReviewOutcome.BakeryNotFound => Coded(StatusCodes.Status404NotFound, "BAKERY_NOT_FOUND", "Không tìm thấy tiệm bánh."),
             ReviewOutcome.NotPendingReview => Coded(StatusCodes.Status409Conflict, "BAKERY_NOT_PENDING_REVIEW", "Hồ sơ không ở trạng thái chờ duyệt."),
             ReviewOutcome.PlanNotSelected => Coded(StatusCodes.Status409Conflict, "PLAN_NOT_SELECTED", "Tiệm chưa chọn gói."),
+            ReviewOutcome.SnapshotChanged => Coded(StatusCodes.Status409Conflict, "REVIEW_SNAPSHOT_CHANGED", "Hồ sơ hoặc thông tin xét duyệt đã đổi. Đọc lại trước khi quyết định."),
             var other => throw new InvalidOperationException($"Kết quả không mong đợi: {other}"),
         };
     }

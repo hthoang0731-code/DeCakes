@@ -13,12 +13,19 @@ namespace DeCakes.Infrastructure.Tests.MySql;
 /// grants V003/V004). Bị bỏ qua khi chưa cấu hình DECAKES_TEST_MYSQL_ADMIN. Không dùng Aiven.
 /// </summary>
 [Collection(MySqlCollection.Name)]
-public class MySqlBakeryOnboardingStoreTests(MySqlTestDatabase database)
+public partial class MySqlBakeryOnboardingStoreTests(MySqlTestDatabase database)
 {
     private static readonly DateTime Now = new(2026, 10, 22, 1, 0, 0, 500, DateTimeKind.Utc);
     private static CancellationToken Ct => CancellationToken.None;
 
     private MySqlBakeryOnboardingStore Store => new(database.Factory);
+
+    // Existing behavior scenarios explicitly read the snapshot before deciding. Stale scenarios pass a saved version directly.
+    private async Task<ReviewOutcome> ReviewCurrentAsync(long admin, long bakery, string eventType, string? reason, DateTime now, TimeSpan trialLength, CancellationToken ct)
+    {
+        var context = await Store.FindReviewContextAsync(bakery, ct);
+        return await Store.ReviewAsync(admin, bakery, eventType, reason, now, trialLength, ct, context?.ReviewVersion ?? "v1_" + new string('0', 64));
+    }
 
     private static string UniqueEmail(string prefix = "o") => $"{prefix}-{Guid.NewGuid():N}@example.com";
 
@@ -203,7 +210,7 @@ public class MySqlBakeryOnboardingStoreTests(MySqlTestDatabase database)
         var approvedAt = Now.AddHours(2);
 
         Assert.Equal(ReviewOutcome.Succeeded,
-            await Store.ReviewAsync(admin, bakery, BakeryReviewEvents.Approved, null, approvedAt, SubscriptionRules.TrialLength, Ct));
+            await ReviewCurrentAsync(admin, bakery, BakeryReviewEvents.Approved, null, approvedAt, SubscriptionRules.TrialLength, Ct));
 
         Assert.Equal("active", await ScalarAsync("SELECT profile_status FROM bakeries WHERE id = @b", ("@b", bakery)));
         Assert.Equal($"trial|{plan}|{approvedAt:yyyy-MM-dd HH:mm:ss.fff}|{approvedAt.AddDays(30):yyyy-MM-dd HH:mm:ss.fff}", await ScalarAsync(
@@ -215,7 +222,7 @@ public class MySqlBakeryOnboardingStoreTests(MySqlTestDatabase database)
         // Duyệt lặp (hồ sơ được đưa lại pending_review bằng tay) không cấp thêm trial, không dời mốc cũ.
         await database.AdminExecuteAsync("UPDATE bakeries SET profile_status = 'pending_review' WHERE id = @b", ("@b", bakery));
         Assert.Equal(ReviewOutcome.Succeeded,
-            await Store.ReviewAsync(admin, bakery, BakeryReviewEvents.Approved, null, approvedAt.AddDays(10), SubscriptionRules.TrialLength, Ct));
+            await ReviewCurrentAsync(admin, bakery, BakeryReviewEvents.Approved, null, approvedAt.AddDays(10), SubscriptionRules.TrialLength, Ct));
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM bakery_subscription_periods WHERE bakery_id = @b", ("@b", bakery)));
         Assert.Equal(approvedAt.AddDays(30), (DateTime)(await ScalarAsync("SELECT ends_at FROM bakery_subscription_periods WHERE bakery_id = @b", ("@b", bakery)))!);
     }
@@ -229,7 +236,7 @@ public class MySqlBakeryOnboardingStoreTests(MySqlTestDatabase database)
         var decisions = new[] { BakeryReviewEvents.Approved, BakeryReviewEvents.Rejected, BakeryReviewEvents.ChangesRequested };
 
         var outcomes = await Task.WhenAll(Enumerable.Range(0, 12).Select(i => Task.Run(() =>
-            Store.ReviewAsync(admin, bakery, decisions[i % 3], decisions[i % 3] == BakeryReviewEvents.Approved ? null : "Lý do",
+            ReviewCurrentAsync(admin, bakery, decisions[i % 3], decisions[i % 3] == BakeryReviewEvents.Approved ? null : "Lý do",
                 Now, SubscriptionRules.TrialLength, Ct))));
 
         Assert.Equal(1, outcomes.Count(o => o == ReviewOutcome.Succeeded));
@@ -246,7 +253,7 @@ public class MySqlBakeryOnboardingStoreTests(MySqlTestDatabase database)
         var (owner, bakery, staff) = await BakeryAsync();
         await SubmittedAsync(owner, bakery);
 
-        Assert.Equal(ReviewOutcome.Succeeded, await Store.ReviewAsync(
+        Assert.Equal(ReviewOutcome.Succeeded, await ReviewCurrentAsync(
             admin, bakery, BakeryReviewEvents.ChangesRequested, "Bổ sung địa chỉ", Now, SubscriptionRules.TrialLength, Ct));
         var profile = (await Store.FindProfileAsync(owner, bakery, Ct))!;
         Assert.Equal(("draft", BakeryReviewEvents.ChangesRequested, "Bổ sung địa chỉ"),
@@ -255,14 +262,14 @@ public class MySqlBakeryOnboardingStoreTests(MySqlTestDatabase database)
             new BakeryProfileValues("Tiệm", null, "2 Lê Lợi", "Huế", "0901"), Now, Ct));
         Assert.Equal(SubmitProfileStatus.Submitted, (await Store.SubmitAsync(owner, bakery, Now, Ct)).Status);
 
-        Assert.Equal(ReviewOutcome.Succeeded, await Store.ReviewAsync(
+        Assert.Equal(ReviewOutcome.Succeeded, await ReviewCurrentAsync(
             admin, bakery, BakeryReviewEvents.Rejected, "Không đủ điều kiện", Now, SubscriptionRules.TrialLength, Ct));
         Assert.Equal("rejected", await ScalarAsync("SELECT profile_status FROM bakeries WHERE id = @b", ("@b", bakery)));
         Assert.Equal(SubmitProfileStatus.NotDraft, (await Store.SubmitAsync(owner, bakery, Now, Ct)).Status);
         Assert.Equal(OwnerActionOutcome.NotAllowedInStatus, await Store.UpdateDraftProfileAsync(owner, bakery,
             new BakeryProfileValues("Tiệm", null, "2 Lê Lợi", "Huế", "0901"), Now, Ct));
         Assert.Equal(OwnerActionOutcome.NotAllowedInStatus, await Store.SelectPlanAsync(owner, bakery, await PlanAsync(), Now, Ct));
-        Assert.Equal(ReviewOutcome.NotPendingReview, await Store.ReviewAsync(
+        Assert.Equal(ReviewOutcome.NotPendingReview, await ReviewCurrentAsync(
             admin, bakery, BakeryReviewEvents.Approved, null, Now, SubscriptionRules.TrialLength, Ct));
         // Không khóa tài khoản, không gỡ membership, không cấp trial.
         Assert.Equal(2, await CountAsync(
@@ -281,12 +288,12 @@ public class MySqlBakeryOnboardingStoreTests(MySqlTestDatabase database)
         var admin = await UserAsync(UniqueEmail("admin"), role: "admin");
         var (_, bakery, _) = await BakeryAsync();
 
-        Assert.Equal(ReviewOutcome.NotPendingReview, await Store.ReviewAsync(admin, bakery, BakeryReviewEvents.Approved, null, Now, SubscriptionRules.TrialLength, Ct));
-        Assert.Equal(ReviewOutcome.BakeryNotFound, await Store.ReviewAsync(admin, long.MaxValue, BakeryReviewEvents.Approved, null, Now, SubscriptionRules.TrialLength, Ct));
+        Assert.Equal(ReviewOutcome.NotPendingReview, await ReviewCurrentAsync(admin, bakery, BakeryReviewEvents.Approved, null, Now, SubscriptionRules.TrialLength, Ct));
+        Assert.Equal(ReviewOutcome.BakeryNotFound, await ReviewCurrentAsync(admin, long.MaxValue, BakeryReviewEvents.Approved, null, Now, SubscriptionRules.TrialLength, Ct));
         Assert.Null(await Store.ListReviewEventsAsync(long.MaxValue, Ct));
 
         await database.AdminExecuteAsync("UPDATE bakeries SET profile_status = 'pending_review' WHERE id = @b", ("@b", bakery));
-        Assert.Equal(ReviewOutcome.PlanNotSelected, await Store.ReviewAsync(admin, bakery, BakeryReviewEvents.Approved, null, Now, SubscriptionRules.TrialLength, Ct));
+        Assert.Equal(ReviewOutcome.PlanNotSelected, await ReviewCurrentAsync(admin, bakery, BakeryReviewEvents.Approved, null, Now, SubscriptionRules.TrialLength, Ct));
         Assert.Equal("pending_review", await ScalarAsync("SELECT profile_status FROM bakeries WHERE id = @b", ("@b", bakery)));
     }
 
@@ -296,7 +303,7 @@ public class MySqlBakeryOnboardingStoreTests(MySqlTestDatabase database)
         var admin = await UserAsync(UniqueEmail("admin"), role: "admin");
         var (owner, bakery, _) = await BakeryAsync();
         await SubmittedAsync(owner, bakery);
-        await Store.ReviewAsync(admin, bakery, BakeryReviewEvents.Approved, null, Now, SubscriptionRules.TrialLength, Ct);
+        await ReviewCurrentAsync(admin, bakery, BakeryReviewEvents.Approved, null, Now, SubscriptionRules.TrialLength, Ct);
         var plan = Convert.ToInt64(await ScalarAsync("SELECT plan_id FROM bakery_subscriptions WHERE bakery_id = @b", ("@b", bakery)));
 
         var duplicateTrial = await Assert.ThrowsAsync<MySqlException>(() => database.AdminExecuteAsync(
@@ -327,7 +334,7 @@ public class MySqlBakeryOnboardingStoreTests(MySqlTestDatabase database)
         // Trước duyệt: đổi tự do.
         Assert.Equal(OwnerActionOutcome.Succeeded, await Store.SelectPlanAsync(owner, bakery, other, Now, Ct));
         Assert.Equal(OwnerActionOutcome.Succeeded, await Store.SelectPlanAsync(owner, bakery, plan, Now, Ct));
-        await Store.ReviewAsync(admin, bakery, BakeryReviewEvents.Approved, null, Now, SubscriptionRules.TrialLength, Ct);
+        await ReviewCurrentAsync(admin, bakery, BakeryReviewEvents.Approved, null, Now, SubscriptionRules.TrialLength, Ct);
 
         Assert.Equal(OwnerActionOutcome.Succeeded, await Store.SelectPlanAsync(owner, bakery, plan, Now.AddDays(1), Ct));
         Assert.Equal(OwnerActionOutcome.PlanChangeNotAllowed, await Store.SelectPlanAsync(owner, bakery, other, Now.AddDays(29), Ct));

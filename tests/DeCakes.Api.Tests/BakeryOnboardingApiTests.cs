@@ -17,6 +17,7 @@ public class BakeryOnboardingApiTests
 {
     private const string Password = "mat-khau-du-dai-1";
     private const string Workspace = "/api/bakery-workspace/bakeries/7";
+    private static string ReviewVersion => "v1_" + new string('a', 64);
 
     private static async Task<JsonElement> JsonAsync(HttpResponseMessage response)
     {
@@ -348,7 +349,7 @@ public class BakeryOnboardingApiTests
                 (await admin.PostAsync("/api/admin/bakeries/7/review", new { decision = "approve" }, csrfToken: null)).StatusCode);
             Assert.Equal(0, app.Onboarding.Count(nameof(IBakeryOnboardingStore.ReviewAsync)));
 
-            var approved = await PostAsync(admin, "/api/admin/bakeries/7/review", new { decision = "approve", adminUserId = 999 });
+            var approved = await PostAsync(admin, "/api/admin/bakeries/7/review", new { decision = "approve", adminUserId = 999, reviewVersion = ReviewVersion });
             Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
             Assert.Equal((nameof(IBakeryOnboardingStore.ReviewAsync), adminId, 7L), app.Onboarding.Calls[^1]);
             Assert.Equal(BakeryReviewEvents.Approved, app.Onboarding.LastReviewEvent);
@@ -378,6 +379,7 @@ public class BakeryOnboardingApiTests
     [InlineData(ReviewOutcome.NotPendingReview, HttpStatusCode.Conflict, "BAKERY_NOT_PENDING_REVIEW")]
     [InlineData(ReviewOutcome.BakeryNotFound, HttpStatusCode.NotFound, "BAKERY_NOT_FOUND")]
     [InlineData(ReviewOutcome.PlanNotSelected, HttpStatusCode.Conflict, "PLAN_NOT_SELECTED")]
+    [InlineData(ReviewOutcome.SnapshotChanged, HttpStatusCode.Conflict, "REVIEW_SNAPSHOT_CHANGED")]
     public async Task Review_outcomes_map_to_codes(ReviewOutcome outcome, HttpStatusCode status, string code)
     {
         using var app = new TestApp();
@@ -385,7 +387,7 @@ public class BakeryOnboardingApiTests
         var (admin, _) = await SignInAsync(app, SystemRoles.Admin);
         using (admin)
         {
-            var response = await PostAsync(admin, "/api/admin/bakeries/7/review", new { decision = "reject", reason = " Thiếu giấy phép " });
+            var response = await PostAsync(admin, "/api/admin/bakeries/7/review", new { decision = "reject", reason = " Thiếu giấy phép ", reviewVersion = ReviewVersion });
 
             Assert.Equal((status, code), (response.StatusCode, await CodeAsync(response)));
             Assert.Equal(("rejected", "Thiếu giấy phép"), (app.Onboarding.LastReviewEvent, app.Onboarding.LastReviewReason));

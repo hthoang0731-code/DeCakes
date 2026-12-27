@@ -19,6 +19,10 @@ public sealed class ScriptedBakeryOnboardingStore(InMemoryUserStore users) : IBa
     public string? LastReviewEvent { get; private set; }
 
     public string? LastReviewReason { get; private set; }
+    public string? LastReviewVersion { get; private set; }
+    public AdminBakeryReviewContextDto? ReviewContext { get; set; }
+
+    public Task<AdminBakeryReviewContextDto?> FindReviewContextAsync(long bakeryId, CancellationToken cancellationToken) => Task.FromResult(ReviewContext);
 
     public long NextBakeryId { get; set; } = 100;
 
@@ -86,10 +90,11 @@ public sealed class ScriptedBakeryOnboardingStore(InMemoryUserStore users) : IBa
     }
 
     public Task<ReviewOutcome> ReviewAsync(
-        long adminUserId, long bakeryId, string eventType, string? reason, DateTime now, TimeSpan trialLength, CancellationToken cancellationToken)
+        long adminUserId, long bakeryId, string eventType, string? reason, DateTime now, TimeSpan trialLength, CancellationToken cancellationToken, string reviewVersion)
     {
         Record(nameof(ReviewAsync), adminUserId, bakeryId);
         (LastReviewEvent, LastReviewReason) = (eventType, reason);
+        LastReviewVersion = reviewVersion;
         return Task.FromResult(ReviewResult);
     }
 

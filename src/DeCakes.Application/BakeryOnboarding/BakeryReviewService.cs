@@ -10,6 +10,7 @@ public interface IBakeryReviewService
     Task<ReviewResult> ReviewAsync(long adminUserId, long bakeryId, ReviewDecisionRequest request, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<AdminReviewEventDto>?> ListEventsAsync(long bakeryId, CancellationToken cancellationToken);
+    Task<AdminBakeryReviewContextDto?> GetContextAsync(long bakeryId, CancellationToken cancellationToken);
 }
 
 /// <summary><c>Errors</c> khác null: dữ liệu không hợp lệ, chưa chạm store.</summary>
@@ -23,6 +24,8 @@ public sealed class BakeryReviewService(IBakeryOnboardingStore store, TimeProvid
         long adminUserId, long bakeryId, ReviewDecisionRequest request, CancellationToken cancellationToken)
     {
         var errors = new Dictionary<string, string[]>();
+        if (!AdminBakeryReviewContextDto.IsValidVersion(request.ReviewVersion))
+            errors["reviewVersion"] = ["Đọc lại hồ sơ xét duyệt và gửi reviewVersion hợp lệ từ response."];
         var eventType = request.Decision?.Trim() switch
         {
             BakeryReviewDecisions.Approve => BakeryReviewEvents.Approved,
@@ -51,9 +54,12 @@ public sealed class BakeryReviewService(IBakeryOnboardingStore store, TimeProvid
         }
 
         return new ReviewResult(await store.ReviewAsync(
-            adminUserId, bakeryId, eventType!, reason, time.GetUtcNow().UtcDateTime, SubscriptionRules.TrialLength, cancellationToken));
+            adminUserId, bakeryId, eventType!, reason, time.GetUtcNow().UtcDateTime, SubscriptionRules.TrialLength, cancellationToken, request.ReviewVersion!));
     }
 
     public Task<IReadOnlyList<AdminReviewEventDto>?> ListEventsAsync(long bakeryId, CancellationToken cancellationToken) =>
         store.ListReviewEventsAsync(bakeryId, cancellationToken);
+
+    public Task<AdminBakeryReviewContextDto?> GetContextAsync(long bakeryId, CancellationToken cancellationToken) =>
+        store.FindReviewContextAsync(bakeryId, cancellationToken);
 }

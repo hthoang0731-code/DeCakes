@@ -1,5 +1,7 @@
 # Admin giai đoạn 1
 
+Cập nhật 03/11/2026: onboarding đã có duyệt/yêu cầu sửa/từ chối `rejected`. API đọc thêm hồ sơ xét duyệt, chủ tiệm, xác minh email, gói và trial; mọi quyết định yêu cầu snapshot còn khớp. Xem hợp đồng hiện tại tại [ADMIN_REVIEW_SNAPSHOT](ADMIN_REVIEW_SNAPSHOT.md). Các kết quả ngày 22/10 bên dưới là lịch sử.
+
 Phạm vi: chỉ đọc quản trị và công cụ vận hành tạo user admin mới. Không thay schema, không triển khai quyết định nghiệp vụ đang mở trong [BUSINESS_RULES_REVIEW.md](BUSINESS_RULES_REVIEW.md), không sửa Catalog/Accounts/DesignRequests/Inbox.
 
 ## Hợp đồng HTTP
@@ -22,14 +24,14 @@ Các bộ lọc enum được trim, phân biệt hoa thường, rỗng là khôn
 
 - `role`: `customer`, `bakery`, `admin`.
 - User `status`: `active`, `disabled`.
-- `profileStatus`: `draft`, `pending_review`, `active`, `suspended`.
+- `profileStatus`: `draft`, `pending_review`, `active`, `suspended`, `rejected`.
 - `isDemo`: `true` hoặc `false`; không truyền gồm cả demo và thật. Không áp điều kiện public Catalog lên list/detail Admin.
 
 Id phải là số nguyên 64-bit dương. Giá trị không parse được, vượt phạm vi, 0 hoặc âm nhận 400; query sai (bao gồm enum, boolean, page, search) cũng nhận 400. Detail id hợp lệ nhưng không có nhận 404; detail không có bộ lọc demo.
 
 User DTO gồm `id`, `email`, `fullName`, `phone`, `role`, `status`, `isDemo`, `createdAt`, `updatedAt`. Truy vấn đọc user Admin không lấy `password_hash`, kể cả detail. Bakery DTO gồm `id`, `name`, `slug`, `description`, `addressLine`, `city`, `phone`, `profileStatus`, `isDemo`, `createdAt`, `updatedAt`. List/detail cùng kiểu DTO; thời gian UTC, trường tùy chọn giữ null.
 
-Dashboard trả mọi bucket hợp lệ, kể cả 0: user roles/status như trên; tiệm theo bốn profileStatus; yêu cầu `draft/open/ordered/cancelled`; đơn `pending_confirmation/confirmed/rejected_by_bakery/ready/picked_up/cancelled`. `isDemo` trong response ghi lại bộ lọc (null = tất cả). Users/bakeries/design_requests dùng chính cờ is_demo của dòng; orders dùng is_demo của design_request nguồn. Không suy ra demo theo customer/bakery liên quan. Tất cả bucket đọc trong một câu SQL; không tổng tiền và không gọi giá trị đơn là doanh thu. Không đọc báo giá hoặc triển khai luồng Quotes/Orders mới.
+Dashboard trả mọi bucket hợp lệ, kể cả 0: user roles/status như trên; tiệm theo năm profileStatus; yêu cầu `draft/open/ordered/cancelled`; đơn `pending_confirmation/confirmed/rejected_by_bakery/ready/picked_up/cancelled`. `isDemo` trong response ghi lại bộ lọc (null = tất cả). Users/bakeries/design_requests dùng chính cờ is_demo của dòng; orders dùng is_demo của design_request nguồn. Không suy ra demo theo customer/bakery liên quan. Tất cả bucket đọc trong một câu SQL; không tổng tiền và không gọi giá trị đơn là doanh thu. Không đọc báo giá hoặc triển khai luồng Quotes/Orders mới.
 
 ## Tạo admin bằng console
 
@@ -73,4 +75,4 @@ Không chạy công cụ lên Aiven trong task triển khai này. Các kiểm th
 
 Kết quả cuối và lệnh chi tiết được ghi trong mục Admin của [tests/README](../tests/README.md). Bộ fake không chứng minh SQL; bộ persistence chạy trên MySQL Community 8.4.13 ZIP [chính thức](https://dev.mysql.com/downloads/mysql/8.4.html?os=3), checksum MD5 `7b94489d5524dea9b27097068bea25a8` khớp và chữ ký Authenticode mysqld hợp lệ (Oracle America, Inc.). Runtime riêng, bind 127.0.0.1/cổng ngẫu nhiên, X Plugin tắt, `--no-monitor`, không cài service/đổi PATH/firewall, không đụng MySQL97.
 
-Giới hạn: chưa benchmark lượng dữ liệu lớn; tìm chuỗi con và thống kê cần quét dữ liệu. Chưa có duyệt/active/suspend tiệm, khóa user/đổi role/reset mật khẩu, quản trị đơn/báo giá, audit schema, frontend. NuGet vulnerability metadata cần mạng tới nuget.org; cảnh báo restore được ghi riêng, không coi build thành công là kiểm chứng vulnerability.
+Giới hạn của giai đoạn 1: chưa benchmark lượng dữ liệu lớn; tìm chuỗi con và thống kê cần quét dữ liệu. Onboarding hiện đã có duyệt/yêu cầu sửa/từ chối và frontend, đồng thời Orders/Quotes đã có luồng riêng. Chưa có thao tác Admin suspend tiệm, khóa user/đổi role/đặt lại mật khẩu của người khác hoặc audit schema mới. Xem ADMIN_REVIEW_SNAPSHOT.md cho hợp đồng xét duyệt hiện tại; kết quả restore ngày 22/10 ở trên là lịch sử.

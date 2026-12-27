@@ -11,7 +11,7 @@ public sealed record BakeryProfileInput(string? Name, string? Description, strin
 
 public sealed record SelectPlanRequest(long? PlanId);
 
-public sealed record ReviewDecisionRequest(string? Decision, string? Reason);
+public sealed record ReviewDecisionRequest(string? Decision, string? Reason, string? ReviewVersion = null);
 
 public sealed record InviteStaffRequest(string? Email);
 

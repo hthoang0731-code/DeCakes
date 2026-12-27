@@ -168,7 +168,7 @@ public sealed class AdminApiTests
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var paths = json.RootElement.GetProperty("paths").EnumerateObject().Where(p => p.Name.StartsWith("/api/admin/", StringComparison.Ordinal)).ToArray();
         // 5 GET của Admin giai đoạn 1 + GET lịch sử review + POST review hồ sơ tiệm (đợt onboarding); không có ghi Admin nào khác.
-        Assert.Equal(7, paths.Length);
+        Assert.Equal(8, paths.Length);
         foreach (var path in paths.Where(p => p.Name != "/api/admin/bakeries/{bakeryId}/review"))
             Assert.Equal("get", Assert.Single(path.Value.EnumerateObject()).Name);
         Assert.Equal("post", Assert.Single(paths.Single(p => p.Name == "/api/admin/bakeries/{bakeryId}/review").Value.EnumerateObject()).Name);
