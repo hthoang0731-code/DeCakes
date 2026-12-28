@@ -9,7 +9,8 @@ public sealed class MySqlDesignRequestStore(IMySqlConnectionFactory connectionFa
 {
     private const string DetailColumns =
         "id, status, title, idea_description, budget_min, budget_max, currency, size_description, servings, flavor, " +
-        "inscription_text, handover_note, pickup_at, inspired_by_cake_id, created_at, updated_at";
+        "inscription_text, handover_note, pickup_at, inspired_by_cake_id, created_at, updated_at, " +
+        "cancelled_at, cancel_reason";
 
     private const string SummaryColumns = "id, status, title, budget_min, budget_max, currency, pickup_at, created_at, updated_at";
 
@@ -64,7 +65,9 @@ public sealed class MySqlDesignRequestStore(IMySqlConnectionFactory connectionFa
             reader.IsDBNull(reader.GetOrdinal("inspired_by_cake_id")) ? null : reader.GetInt64("inspired_by_cake_id"),
             reader.GetDateTime("created_at"),
             reader.GetDateTime("updated_at"),
-            NullableString(reader, "handover_note"));
+            NullableString(reader, "handover_note"),
+            reader.IsDBNull(reader.GetOrdinal("cancelled_at")) ? null : reader.GetDateTime("cancelled_at"),
+            NullableString(reader, "cancel_reason"));
     }
 
     public async Task<PagedResult<DesignRequestSummaryDto>> ListForCustomerAsync(
@@ -186,6 +189,27 @@ public sealed class MySqlDesignRequestStore(IMySqlConnectionFactory connectionFa
             return SendToBakeryOutcome.Sent;
         }
         catch (MySqlException ex) when (SendRequestProcedureErrors.TryMap(ex.SqlState, ex.Message, out var outcome))
+        {
+            return outcome;
+        }
+    }
+
+    public async Task<CancelRequestOutcome> CancelAsync(
+        long requestId, long customerId, string? reason, CancellationToken cancellationToken)
+    {
+        await using var connection = await connectionFactory.OpenConnectionAsync(cancellationToken);
+        await using var command = new MySqlCommand("CALL sp_cancel_design_request(@requestId, @customerId, @reason)", connection);
+        command.Parameters.Add("@requestId", MySqlDbType.Int64).Value = requestId;
+        command.Parameters.Add("@customerId", MySqlDbType.Int64).Value = customerId;
+        command.Parameters.Add("@reason", MySqlDbType.VarChar).Value = (object?)reason ?? DBNull.Value;
+
+        try
+        {
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            return CancelRequestOutcome.Cancelled;
+        }
+        catch (MySqlException ex) when (RequestResponseProcedureErrors.TryMap(
+                                            RequestResponseProcedureErrors.Cancel, ex.SqlState, ex.Message, out var outcome))
         {
             return outcome;
         }

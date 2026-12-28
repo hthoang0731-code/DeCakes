@@ -88,6 +88,30 @@ public class DesignRequestServiceTests
         Assert.Equal(3, sent.Bakery.BakeryId);
     }
 
+    [Theory]
+    [InlineData("open", -1, true)]
+    [InlineData("open", 1, false)]
+    [InlineData("draft", -1, false)]
+    [InlineData("ordered", -1, false)]
+    public void Overdue_applies_only_to_open_requests_at_or_past_pickup(string status, int hours, bool expected)
+    {
+        var now = new DateTime(2026, 10, 16, 0, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(expected, DesignRequestStatuses.IsOverdue(status, now.AddHours(hours), now));
+    }
+
+    [Fact]
+    public async Task Cancel_accepts_no_reason_and_rejects_an_invalid_one()
+    {
+        Assert.IsType<CancelRequestResult.Cancelled>(await _service.CancelAsync(7, 1, new CancelRequestInput("  "), Ct));
+        Assert.Equal((1L, 7L, (string?)null), _store.LastCancel);
+        Assert.IsType<CancelRequestResult.ValidationFailed>(await _service.CancelAsync(7, 1, new CancelRequestInput(new string('x', 501)), Ct));
+        Assert.IsType<CancelRequestResult.ValidationFailed>(await _service.CancelAsync(7, 1, new CancelRequestInput("a\ud83d"), Ct));
+
+        _store.CancelOutcome = CancelRequestOutcome.RequestNotOpen;
+        Assert.Equal(CancelRequestOutcome.RequestNotOpen,
+            Assert.IsType<CancelRequestResult.Failed>(await _service.CancelAsync(7, 1, new CancelRequestInput("Đổi ý"), Ct)).Reason);
+    }
+
     private sealed class FixedTime(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
@@ -138,6 +162,16 @@ public class DesignRequestServiceTests
 
         public Task<SendToBakeryOutcome> SendToBakeryAsync(long requestId, long customerId, long bakeryId, CancellationToken cancellationToken) =>
             Task.FromResult(SendOutcome);
+
+        public (long, long, string?)? LastCancel { get; private set; }
+
+        public CancelRequestOutcome CancelOutcome { get; set; } = CancelRequestOutcome.Cancelled;
+
+        public Task<CancelRequestOutcome> CancelAsync(long requestId, long customerId, string? reason, CancellationToken cancellationToken)
+        {
+            LastCancel = (requestId, customerId, reason);
+            return Task.FromResult(CancelOutcome);
+        }
 
         public Task<IReadOnlyList<RequestBakeryDto>?> ListBakeriesAsync(long requestId, long customerId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<RequestBakeryDto>?>([new RequestBakeryDto(3, "Tiệm", "pending", null, DateTime.UtcNow, null)]);

@@ -57,6 +57,7 @@ public enum QuoteWriteOutcome
     InvalidTimes,               // QUOTE_INVALID_TIMES (so với giờ database sau khi giữ khóa)
     DesignAssetInvalid,         // DESIGN_ASSET_NOT_FOUND, DESIGN_ASSET_WRONG_REQUEST, DESIGN_ASSET_WRONG_BAKERY
     RequestNotOpen,             // REQUEST_NOT_OPEN
+    RequestOverdue,             // REQUEST_OVERDUE (migrations/V008; tạo và sửa, không áp dụng khi rút)
     RequestDeclined,            // REQUEST_DECLINED_BY_BAKERY
     QuoteAlreadyExists,         // QUOTE_ALREADY_EXISTS
     QuoteAlreadyAccepted,       // QUOTE_ALREADY_ACCEPTED

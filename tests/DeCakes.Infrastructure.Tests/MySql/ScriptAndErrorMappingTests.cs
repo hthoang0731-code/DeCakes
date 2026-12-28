@@ -145,14 +145,7 @@ public class ScriptAndErrorMappingTests
     [InlineData("sp_withdraw_quote")]
     public void Quote_allowlists_equal_the_signals_of_each_procedure_and_the_guards_it_calls(string procedure)
     {
-        // Bản có hiệu lực: V005 tạo lại create/revise (thêm sp_guard_bakery_entitled); withdraw và các guard khác giữ install/02.
-        var install = File.ReadAllText(Path.Combine(RepoRoot(), "database", "install", "02_procedures.sql"));
-        var v005 = File.ReadAllText(Path.Combine(RepoRoot(), "database", "migrations", "V005__subscription_payments.sql"));
-        string Effective(string name) => v005.Contains($"-- ----- BLOCK: {name} -----", StringComparison.Ordinal) ? Block(v005, name) : Block(install, name);
-
-        var body = Effective(procedure);
-        var blocks = new[] { body }.Concat(Regex.Matches(body, @"CALL (sp_guard_[a-z_]+)\(").Select(m => Effective(m.Groups[1].Value)));
-        var codes = blocks.SelectMany(b => Regex.Matches(b, @"MESSAGE_TEXT = '([A-Z_]+)'").Select(m => m.Groups[1].Value)).ToHashSet();
+        var codes = EffectiveSignals(procedure);
         var allowlist = procedure switch
         {
             "sp_create_quote" => QuoteProcedureErrors.Create,
@@ -162,6 +155,42 @@ public class ScriptAndErrorMappingTests
 
         Assert.Equal(codes.Order(), allowlist.Keys.Order());
         Assert.Equal(procedure != "sp_withdraw_quote", codes.Contains("BAKERY_SUBSCRIPTION_INACTIVE"));
+    }
+
+    [Fact]
+    public void Cancel_and_decline_allowlists_equal_the_signals_of_each_procedure_and_the_guards_it_calls()
+    {
+        Assert.Equal(EffectiveSignals("sp_cancel_design_request").Order(), RequestResponseProcedureErrors.Cancel.Keys.Order());
+        Assert.Equal(EffectiveSignals("sp_decline_request").Order(), RequestResponseProcedureErrors.Decline.Keys.Order());
+        Assert.False(RequestResponseProcedureErrors.TryMap(RequestResponseProcedureErrors.Cancel, "23000", "REQUEST_NOT_OPEN", out _));
+        Assert.False(RequestResponseProcedureErrors.TryMap(RequestResponseProcedureErrors.Cancel, "45000", "QUOTE_MUST_BE_WITHDRAWN", out _));
+    }
+
+    [Fact]
+    public void Request_responses_migration_is_loadable_needs_no_grants_and_records_version_eight_last()
+    {
+        var statements = SqlScriptSplitter.Split(SchemaScript.LoadSanitized(SchemaScript.RequestResponsesMigrationFile)).Select(CodeOf).ToList();
+
+        Assert.Equal("CALL tmp_v008_precheck()", statements.Single(s => s.StartsWith("CALL ", StringComparison.Ordinal)));
+        Assert.Equal(["sp_cancel_design_request", "sp_decline_request", "sp_create_quote", "sp_revise_quote"], statements
+            .Where(s => s.StartsWith("CREATE PROCEDURE sp_", StringComparison.Ordinal))
+            .Select(s => s["CREATE PROCEDURE ".Length..s.IndexOf('(')]));
+        Assert.Single(statements, s => s.StartsWith("ALTER TABLE design_requests", StringComparison.Ordinal));
+        Assert.StartsWith("INSERT INTO schema_migrations (version, description)\nVALUES (8,", statements[^1].ReplaceLineEndings("\n"));
+        Assert.DoesNotContain(SchemaScript.GrantFiles, f => f.Contains("V008", StringComparison.Ordinal));
+        Assert.False(File.Exists(Path.Combine(RepoRoot(), SchemaScript.RequestResponsesMigrationFile.Replace(".sql", ".grants.sql", StringComparison.Ordinal))));
+    }
+
+    /// <summary>Mã SIGNAL của procedure và các guard nó gọi, theo bản có hiệu lực: migration mới nhất tạo lại khối đó, cuối cùng là install/02.</summary>
+    private static HashSet<string> EffectiveSignals(string procedure)
+    {
+        var sources = SchemaScript.MigrationFiles.Reverse().Append(SchemaScript.ProceduresFile)
+            .Select(file => File.ReadAllText(Path.Combine(RepoRoot(), file))).ToList();
+        string Effective(string name) => Block(sources.First(s => s.Contains($"-- ----- BLOCK: {name} -----", StringComparison.Ordinal)), name);
+
+        var body = Effective(procedure);
+        return new[] { body }.Concat(Regex.Matches(body, @"CALL (sp_guard_[a-z_]+)\(").Select(m => Effective(m.Groups[1].Value)))
+            .SelectMany(b => Regex.Matches(b, @"MESSAGE_TEXT = '([A-Z_]+)'").Select(m => m.Groups[1].Value)).ToHashSet();
     }
 
     [Theory]

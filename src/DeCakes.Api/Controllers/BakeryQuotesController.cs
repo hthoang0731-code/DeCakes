@@ -89,6 +89,8 @@ public class BakeryQuotesController(IQuoteService quotes) : ControllerBase
         QuoteWriteOutcome.DesignAssetInvalid => Coded("DESIGN_ASSET_INVALID",
             "Ảnh thiết kế không thuộc yêu cầu này hoặc tiệm không được dùng.", StatusCodes.Status400BadRequest),
         QuoteWriteOutcome.RequestNotOpen => CodedConflict("REQUEST_NOT_OPEN", "Yêu cầu không còn nhận báo giá."),
+        QuoteWriteOutcome.RequestOverdue => CodedConflict("REQUEST_OVERDUE",
+            "Yêu cầu đã quá ngày nhận nên không tạo hoặc sửa báo giá được; vẫn rút được báo giá đang có."),
         QuoteWriteOutcome.RequestDeclined => CodedConflict("REQUEST_DECLINED_BY_BAKERY", "Tiệm đã từ chối yêu cầu này."),
         QuoteWriteOutcome.QuoteAlreadyExists => CodedConflict("QUOTE_ALREADY_EXISTS",
             "Tiệm đã có báo giá hiện hành cho yêu cầu; hãy sửa phiên bản đó."),

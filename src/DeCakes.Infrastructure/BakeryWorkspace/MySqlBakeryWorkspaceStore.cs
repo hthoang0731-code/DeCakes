@@ -1,14 +1,15 @@
 using DeCakes.Application.BakeryWorkspace;
 using DeCakes.Application.DesignRequests;
+using DeCakes.Infrastructure.DesignRequests;
 using DeCakes.Infrastructure.Persistence;
 using MySqlConnector;
 
 namespace DeCakes.Infrastructure.BakeryWorkspace;
 
 /// <summary>
-/// Inbox của tiệm, chỉ SELECT. Mọi truy vấn chứa điều kiện thành viên giống sp_guard_active_bakery_member
+/// Inbox của tiệm. Mọi truy vấn chứa điều kiện thành viên giống sp_guard_active_bakery_member
 /// (user active, system_role 'bakery', bakery_members.status 'active'), nên bakeryId từ route không mở được dữ liệu
-/// của tiệm khác dù truy vấn nào được gọi. Không SELECT cột nào của users ngoài điều kiện kiểm tra.
+/// của tiệm khác dù truy vấn nào được gọi. Về khách chỉ SELECT họ tên.
 /// </summary>
 public sealed class MySqlBakeryWorkspaceStore(IMySqlConnectionFactory connectionFactory) : IBakeryWorkspaceStore
 {
@@ -20,6 +21,23 @@ public sealed class MySqlBakeryWorkspaceStore(IMySqlConnectionFactory connection
                   JOIN users u ON u.id = bm.user_id
                  WHERE bm.bakery_id = @bakeryId AND bm.user_id = @userId AND bm.status = 'active'
                    AND u.status = 'active' AND u.system_role = 'bakery')
+        """;
+
+    // Mỗi yêu cầu có tối đa một đơn (uq_orders_design_request). Chỉ so tiệm của đơn với tiệm đang xem, không trả ra ngoài.
+    private const string FromInbox =
+        """
+        FROM request_bakeries rb
+        JOIN design_requests dr ON dr.id = rb.design_request_id
+        JOIN users customer ON customer.id = dr.customer_id
+        LEFT JOIN orders o ON o.design_request_id = dr.id
+        """;
+
+    private const string OutcomeColumn =
+        """
+        CASE WHEN o.bakery_id = rb.bakery_id THEN 'ordered_here'
+             WHEN o.id IS NOT NULL THEN 'chose_other'
+             WHEN dr.status = 'cancelled' THEN 'customer_cancelled'
+             ELSE 'open' END AS outcome
         """;
 
     public async Task<IReadOnlyList<WorkspaceBakeryDto>> ListMemberBakeriesAsync(long userId, CancellationToken cancellationToken)
@@ -85,8 +103,8 @@ public sealed class MySqlBakeryWorkspaceStore(IMySqlConnectionFactory connection
         var items = new List<BakeryInboxItemDto>();
         await using (var list = new MySqlCommand(
                          "SELECT dr.id, dr.title, dr.budget_min, dr.budget_max, dr.currency, dr.pickup_at, " +
-                         "dr.status AS request_status, rb.status AS send_status, rb.sent_at " +
-                         $"{from} WHERE {where} ORDER BY rb.sent_at DESC, rb.id DESC LIMIT @limit OFFSET @offset",
+                         $"dr.status AS request_status, rb.status AS send_status, rb.sent_at, customer.full_name AS customer_name, {OutcomeColumn} " +
+                         $"{FromInbox} WHERE {where} ORDER BY rb.sent_at DESC, rb.id DESC LIMIT @limit OFFSET @offset",
                          connection))
         {
             AddFilter(list, userId, bakeryId, status, requestStatus);
@@ -105,7 +123,9 @@ public sealed class MySqlBakeryWorkspaceStore(IMySqlConnectionFactory connection
                     reader.GetDateTime("pickup_at"),
                     reader.GetString("request_status"),
                     reader.GetString("send_status"),
-                    reader.GetDateTime("sent_at")));
+                    reader.GetDateTime("sent_at"),
+                    reader.GetString("customer_name"),
+                    reader.GetString("outcome")));
             }
         }
 
@@ -120,9 +140,9 @@ public sealed class MySqlBakeryWorkspaceStore(IMySqlConnectionFactory connection
             $"""
              SELECT dr.id, dr.status AS request_status, dr.title, dr.idea_description, dr.budget_min, dr.budget_max,
                     dr.currency, dr.size_description, dr.servings, dr.flavor, dr.inscription_text, dr.handover_note, dr.pickup_at,
-                    dr.inspired_by_cake_id, rb.status AS send_status, rb.decline_reason, rb.sent_at, rb.responded_at
-               FROM request_bakeries rb
-               JOIN design_requests dr ON dr.id = rb.design_request_id
+                    dr.inspired_by_cake_id, rb.status AS send_status, rb.decline_reason, rb.sent_at, rb.responded_at,
+                    dr.cancelled_at, dr.cancel_reason, customer.full_name AS customer_name, {OutcomeColumn}
+             {FromInbox}
               WHERE rb.bakery_id = @bakeryId AND rb.design_request_id = @requestId AND {ActiveMember}
              """,
             connection);
@@ -154,7 +174,53 @@ public sealed class MySqlBakeryWorkspaceStore(IMySqlConnectionFactory connection
             NullableString(reader, "decline_reason"),
             reader.GetDateTime("sent_at"),
             reader.IsDBNull(reader.GetOrdinal("responded_at")) ? null : reader.GetDateTime("responded_at"),
-            NullableString(reader, "handover_note"));
+            NullableString(reader, "handover_note"),
+            reader.GetString("customer_name"),
+            reader.GetString("outcome"),
+            reader.IsDBNull(reader.GetOrdinal("cancelled_at")) ? null : reader.GetDateTime("cancelled_at"),
+            NullableString(reader, "cancel_reason"));
+    }
+
+    public async Task MarkViewedAsync(long userId, long bakeryId, long requestId, CancellationToken cancellationToken)
+    {
+        // Chỉ khóa một dòng request_bakeries. Báo giá hoặc từ chối đồng thời giữ khóa trước thì câu này chờ, rồi thấy
+        // trạng thái không còn pending và không đổi gì.
+        await using var connection = await connectionFactory.OpenConnectionAsync(cancellationToken);
+        await using var command = new MySqlCommand(
+            $"""
+             UPDATE request_bakeries SET status = 'viewed', updated_at = UTC_TIMESTAMP(3)
+              WHERE design_request_id = @requestId AND bakery_id = @bakeryId AND status = 'pending' AND {ActiveMember}
+             """,
+            connection);
+        command.Parameters.Add("@userId", MySqlDbType.Int64).Value = userId;
+        command.Parameters.Add("@bakeryId", MySqlDbType.Int64).Value = bakeryId;
+        command.Parameters.Add("@requestId", MySqlDbType.Int64).Value = requestId;
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<RespondRequestOutcome> DeclineAsync(
+        long userId, long bakeryId, long requestId, string reason, CancellationToken cancellationToken)
+    {
+        await using var connection = await connectionFactory.OpenConnectionAsync(cancellationToken);
+        // Người ngoài tiệm không được biết yêu cầu có tồn tại hay không; procedure kiểm tra lại dưới khóa.
+        if (!await IsActiveMemberAsync(connection, userId, bakeryId, cancellationToken)) return RespondRequestOutcome.BakeryNotFound;
+
+        await using var command = new MySqlCommand("CALL sp_decline_request(@requestId, @bakeryId, @userId, @reason)", connection);
+        command.Parameters.Add("@requestId", MySqlDbType.Int64).Value = requestId;
+        command.Parameters.Add("@bakeryId", MySqlDbType.Int64).Value = bakeryId;
+        command.Parameters.Add("@userId", MySqlDbType.Int64).Value = userId;
+        command.Parameters.Add("@reason", MySqlDbType.VarChar).Value = reason;
+
+        try
+        {
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            return RespondRequestOutcome.Saved;
+        }
+        catch (MySqlException ex) when (RequestResponseProcedureErrors.TryMap(
+                                            RequestResponseProcedureErrors.Decline, ex.SqlState, ex.Message, out var outcome))
+        {
+            return outcome;
+        }
     }
 
     private static async Task<bool> IsActiveMemberAsync(

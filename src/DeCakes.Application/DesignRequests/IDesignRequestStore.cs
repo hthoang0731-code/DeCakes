@@ -27,6 +27,9 @@ public interface IDesignRequestStore
     Task<SendToBakeryOutcome> SendToBakeryAsync(long requestId, long customerId, long bakeryId, CancellationToken cancellationToken);
 
     /// <summary>Các tiệm đã nhận yêu cầu; null nếu yêu cầu không tồn tại hoặc không thuộc khách.</summary>
+    /// <summary>Hủy qua sp_cancel_design_request (tự quản lý transaction, không retry).</summary>
+    Task<CancelRequestOutcome> CancelAsync(long requestId, long customerId, string? reason, CancellationToken cancellationToken);
+
     Task<IReadOnlyList<RequestBakeryDto>?> ListBakeriesAsync(long requestId, long customerId, CancellationToken cancellationToken);
 }
 
@@ -38,6 +41,16 @@ public enum UpdateDraftOutcome
 }
 
 /// <summary>Kết quả gửi tiệm, theo mã SIGNAL của sp_send_request_to_bakery và guard (allowlist).</summary>
+/// <summary>Kết quả hủy yêu cầu, từ mã SIGNAL của sp_cancel_design_request.</summary>
+public enum CancelRequestOutcome
+{
+    Cancelled,
+    InvalidArgument,     // INVALID_ARGUMENT
+    RequestNotFound,     // REQUEST_NOT_FOUND, NOT_REQUEST_OWNER
+    RequestNotOpen,      // REQUEST_NOT_OPEN (đã có đơn hoặc đã kết thúc)
+    AccountNotAllowed,   // USER_NOT_FOUND, USER_NOT_ACTIVE, USER_NOT_CUSTOMER
+}
+
 public enum SendToBakeryOutcome
 {
     Sent,

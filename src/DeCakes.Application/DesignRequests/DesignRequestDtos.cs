@@ -34,7 +34,13 @@ public sealed record DesignRequestDto(
     long? InspiredByCakeId,
     DateTime CreatedAt,
     DateTime UpdatedAt,
-    string? HandoverNote = null);
+    string? HandoverNote = null,
+    DateTime? CancelledAt = null,
+    string? CancelReason = null)
+{
+    /// <summary>Yêu cầu đang mở nhưng đã tới giờ nhận: không nhận báo giá mới. Service tính theo TimeProvider.</summary>
+    public bool IsOverdue { get; init; }
+}
 
 public sealed record DesignRequestSummaryDto(
     long Id,
@@ -45,7 +51,14 @@ public sealed record DesignRequestSummaryDto(
     string Currency,
     DateTime PickupAt,
     DateTime CreatedAt,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt)
+{
+    /// <inheritdoc cref="DesignRequestDto.IsOverdue"/>
+    public bool IsOverdue { get; init; }
+}
+
+/// <summary>Khách hủy yêu cầu khi chưa chọn báo giá. Lý do tùy chọn, tối đa 500 ký tự; tiệm đã nhận yêu cầu sẽ thấy.</summary>
+public sealed record CancelRequestInput(string? Reason);
 
 public sealed record PagedResult<T>(IReadOnlyList<T> Items, int Page, int PageSize, long TotalCount);
 

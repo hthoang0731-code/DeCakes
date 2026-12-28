@@ -21,8 +21,10 @@ Nguồn: `install/02_procedures.sql` (viết tắt **P**, kèm số dòng). Tài
 | 9 | `sp_withdraw_quote` | nghiệp vụ | **Có** | **Bắt buộc** | không |
 | 10 | `sp_accept_quote` | nghiệp vụ | **Có** | **Bắt buộc** | `p_order_id` |
 | 11 | `sp_bakery_decide_order` | nghiệp vụ | **Có** | **Bắt buộc** | không |
+| 12 | `sp_cancel_design_request` (V008) | nghiệp vụ | **Có** | **Bắt buộc** | không |
+| 13 | `sp_decline_request` (V008) | nghiệp vụ | **Có** | **Bắt buộc** | không |
 
-Nhóm tự quản lý transaction: 6 procedure nghiệp vụ (số 6-11). Lý do bắt buộc gọi trên connection không có transaction của ứng dụng đang mở: lệnh `START TRANSACTION` trong procedure sẽ ngầm `COMMIT` transaction đang mở (ghi chú P dòng 22-24). Nhóm guard không mở transaction và chỉ được gọi từ bên trong procedure nghiệp vụ, backend không nên gọi trực tiếp.
+Nhóm tự quản lý transaction: các procedure nghiệp vụ (từ số 6). Lý do bắt buộc gọi trên connection không có transaction của ứng dụng đang mở: lệnh `START TRANSACTION` trong procedure sẽ ngầm `COMMIT` transaction đang mở (ghi chú P dòng 22-24). Nhóm guard không mở transaction và chỉ được gọi từ bên trong procedure nghiệp vụ, backend không nên gọi trực tiếp.
 
 ## Quy ước chung của mọi procedure nghiệp vụ
 
@@ -30,7 +32,7 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 
 - **Xác thực khác phân quyền.** `p_actor_user_id` / `p_customer_id` do backend lấy từ phiên đăng nhập đã xác thực. Procedure chỉ kiểm tra quyền (trạng thái, vai trò, thành viên tiệm, chủ yêu cầu), không xác thực.
 - **Lỗi nghiệp vụ**: `SIGNAL SQLSTATE '45000'` với `MESSAGE_TEXT` là mã ngắn (ví dụ `QUOTE_EXPIRED`). Không đặt `MYSQL_ERRNO` nên số lỗi MySQL là mặc định của `SIGNAL` (1644) **[cần xác minh trên MySqlConnector]**.
-- **Transaction và rollback.** Cả 6 procedure nghiệp vụ có `DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END`. Mọi lỗi, kể cả lỗi hệ thống MySQL như vi phạm CHECK hoặc UNIQUE, deadlock, lock wait timeout, đều rollback toàn bộ rồi ném lại nguyên lỗi gốc. Các lỗi không phải nghiệp vụ này **không** mang SQLSTATE 45000.
+- **Transaction và rollback.** Mọi procedure nghiệp vụ có `DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END`. Mọi lỗi, kể cả lỗi hệ thống MySQL như vi phạm CHECK hoặc UNIQUE, deadlock, lock wait timeout, đều rollback toàn bộ rồi ném lại nguyên lỗi gốc. Các lỗi không phải nghiệp vụ này **không** mang SQLSTATE 45000.
 - **Thứ tự khóa thống nhất** để tránh deadlock: `design_requests → request_bakeries → quotes → orders`, sau đó khóa chia sẻ (`FOR SHARE`) `users, bakeries, bakery_members, media_assets` (qua guard).
 - **Thời gian hiện tại** `v_now` lấy sau khi giữ đủ khóa: `SYSDATE(3) - INTERVAL TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(3), NOW(3)) MICROSECOND`, tức giờ UTC thực, không phụ thuộc `time_zone` của session. Yêu cầu: gọi trực tiếp bằng `CALL`, không từ trigger hay function (P dòng 33-50).
 - **Không procedure nào trả result set.** Kết quả trả về chỉ qua `OUT` parameter (3 procedure) hoặc không trả gì (3 procedure). Backend phải truy vấn lại bằng SELECT để lấy dữ liệu sau khi gọi.
@@ -111,6 +113,8 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 
 ## 7. `sp_create_quote`
 
+> **Bản có hiệu lực (local): [V008](migrations/V008__request_responses.sql)**, chưa áp dụng lên Aiven. So với bản V005: thêm `REQUEST_OVERDUE` khi `design_requests.pickup_at <= v_now`, sau guard gói và trước guard nội dung.
+
 - **Vị trí**: P dòng 265-350.
 - **Chức năng**: tiệm gửi báo giá đầu tiên, hoặc báo giá mới sau khi đã rút phiên bản trước.
 - **Tham số theo thứ tự**:
@@ -141,6 +145,8 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 - **Lưu ý backend**: tiền tệ không phải tham số (luôn mặc định `VND`). Không gọi lại vô điều kiện: lần gọi thứ hai khi đã có phiên bản hiện hành báo `QUOTE_ALREADY_EXISTS`, không tạo trùng. Nếu OUT không đọc được sau khi bị ngắt kết nối, không biết báo giá có được tạo hay không; phải truy vấn lại **[cần xác minh cách xử lý idempotency]**.
 
 ## 8. `sp_revise_quote`
+
+> **Bản có hiệu lực (local): [V008](migrations/V008__request_responses.sql)**: thêm `REQUEST_OVERDUE` như `sp_create_quote`. Rút báo giá không kiểm tra quá hạn.
 
 - **Vị trí**: P dòng 352-443.
 - **Chức năng**: sửa báo giá bằng cách tạo phiên bản mới; phiên bản được sửa phải đang là `submitted`.
@@ -200,6 +206,22 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 
 ---
 
+## 12. `sp_cancel_design_request` (V008)
+
+- **Chức năng**: khách hủy yêu cầu `draft`/`open` của mình; mọi báo giá `submitted` chuyển `not_selected`.
+- **Tham số**: `IN p_request_id BIGINT`, `IN p_customer_id BIGINT`, `IN p_reason VARCHAR(500)` (tùy chọn, rỗng thành NULL).
+- **Lỗi** theo thứ tự: `INVALID_ARGUMENT`; `REQUEST_NOT_FOUND`; guard khách; `NOT_REQUEST_OWNER`; `REQUEST_NOT_OPEN`.
+- **Khóa**: `design_requests` rồi `quotes`. Đồng thời với `sp_accept_quote`: chỉ một thao tác có hiệu lực, thao tác sau nhận `REQUEST_NOT_OPEN`.
+
+## 13. `sp_decline_request` (V008)
+
+- **Chức năng**: thành viên active của tiệm từ chối yêu cầu đang mở. Không kiểm tra trạng thái tiệm hay gói.
+- **Tham số**: `IN p_request_id BIGINT`, `IN p_bakery_id BIGINT`, `IN p_actor_user_id BIGINT`, `IN p_reason VARCHAR(500)` (bắt buộc).
+- **Lỗi** theo thứ tự: `INVALID_ARGUMENT`; `DECLINE_REASON_REQUIRED`; `REQUEST_NOT_FOUND`; guard thành viên; `REQUEST_NOT_SENT_TO_BAKERY`; `REQUEST_DECLINED_BY_BAKERY`; `REQUEST_NOT_OPEN`; `QUOTE_MUST_BE_WITHDRAWN`.
+- **Khóa**: `design_requests` rồi `request_bakeries`. Đồng thời với `sp_create_quote`: chỉ một thao tác có hiệu lực.
+
+---
+
 ## Khoảng trống: thao tác không có procedure
 
 Các việc sau backend phải làm bằng câu lệnh trực tiếp (cần quyền trong `security/app_user_grants.sql`) hoặc chưa được hỗ trợ:
@@ -207,10 +229,10 @@ Các việc sau backend phải làm bằng câu lệnh trực tiếp (cần quy�
 | Việc | Hiện trạng |
 | --- | --- |
 | Đăng ký, đăng nhập, đổi mật khẩu | Không có procedure; ghi trực tiếp `users` (script quyền cho INSERT/UPDATE) |
-| Tạo, sửa yêu cầu, hủy yêu cầu | Không có procedure; ghi trực tiếp `design_requests` |
+| Tạo, sửa yêu cầu | Không có procedure; ghi trực tiếp `design_requests` |
 | Tạo `media_assets` | Không có procedure; chỉ INSERT |
 | Quản lý tiệm, thành viên, mẫu bánh | Không có procedure |
-| Tiệm đánh dấu đã xem hoặc từ chối yêu cầu (`request_bakeries` → `viewed`/`declined`) | Không có procedure; script quyền cho UPDATE vài cột |
+| Tiệm ghi nhận đã xem (`request_bakeries` `pending` → `viewed`) | Không có procedure; backend UPDATE một câu, có điều kiện `status = 'pending'` |
 | Đơn → `ready`, `picked_up`, `cancelled` | Không có procedure; script quyền cho UPDATE `status`, `picked_up_at`, `cancelled_at`, `updated_at` |
 | Danh sách, chi tiết, tìm kiếm | Không có procedure; đọc bằng SELECT |
 

@@ -15,6 +15,9 @@ public static class DesignRequestStatuses
     /// sau khi đã gửi tiệm, nội dung không đổi để mọi tiệm báo giá trên cùng một yêu cầu.
     /// </summary>
     public static bool CanEditContent(string status) => status == Draft;
+
+    /// <summary>Đã gửi tiệm, chưa chốt mà đã tới giờ nhận: không nhận báo giá mới (sp_create_quote, sp_revise_quote từ V008).</summary>
+    public static bool IsOverdue(string status, DateTime pickupAtUtc, DateTime nowUtc) => status == Open && pickupAtUtc <= nowUtc;
 }
 
 /// <summary>Giá trị hợp lệ của request_bakeries.status (chk_request_bakeries_status).</summary>

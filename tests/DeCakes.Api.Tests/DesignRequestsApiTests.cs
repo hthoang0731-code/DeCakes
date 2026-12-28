@@ -308,6 +308,40 @@ public class DesignRequestsApiTests
     }
 
     [Fact]
+    public async Task Customer_cancels_own_draft_or_open_request_once_with_an_optional_reason()
+    {
+        using var s = await LoginAsync();
+        s.App.DesignRequests.AddBakery(9, "Tiệm A");
+        var draft = await s.CreateAsync();
+        var open = await s.CreateAsync();
+        Assert.Equal(HttpStatusCode.Created, (await s.PostAsync($"{Base}/{open}/bakeries/9", null)).StatusCode);
+
+        var body = await JsonAsync(await s.PostAsync($"{Base}/{open}/cancel", new { reason = " Đổi ngày " }));
+        Assert.Equal("cancelled", body.GetProperty("status").GetString());
+        Assert.Equal("Đổi ngày", body.GetProperty("cancelReason").GetString());
+        Assert.Equal(JsonValueKind.String, body.GetProperty("cancelledAt").ValueKind);
+        Assert.False(body.GetProperty("isOverdue").GetBoolean());
+
+        var withoutReason = await s.PostAsync($"{Base}/{draft}/cancel", new { });
+        Assert.Equal(HttpStatusCode.OK, withoutReason.StatusCode);
+        Assert.Equal(JsonValueKind.Null, (await JsonAsync(withoutReason)).GetProperty("cancelReason").ValueKind);
+
+        await AssertProblemCodeAsync(await s.PostAsync($"{Base}/{open}/cancel", new { }), HttpStatusCode.Conflict, "REQUEST_NOT_OPEN");
+        await AssertProblemCodeAsync(await s.PostAsync($"{Base}/{open}/bakeries/9", null), HttpStatusCode.Conflict, "REQUEST_NOT_OPEN");
+        Assert.Equal(HttpStatusCode.BadRequest, (await s.PostAsync($"{Base}/{open}/cancel", new { reason = new string('a', 501) })).StatusCode);
+
+        // Yêu cầu của khách khác: như không tồn tại, và không đổi.
+        var theirs = await s.CreateAsync();
+        s.App.AddUser("khac@example.com", Password, SystemRoles.Customer);
+        using var other = s.App.CreateApiClient();
+        Assert.Equal(HttpStatusCode.OK, (await other.LoginAsync("khac@example.com", Password)).StatusCode);
+        await AssertProblemCodeAsync(await other.PostAsync($"{Base}/{theirs}/cancel", new { }, await other.GetCsrfTokenAsync()),
+            HttpStatusCode.NotFound, "REQUEST_NOT_FOUND");
+        Assert.Equal(DesignRequestStatuses.Draft, s.App.DesignRequests.StatusOf(theirs));
+        Assert.Equal(HttpStatusCode.BadRequest, (await s.Client.PostAsync($"{Base}/{theirs}/cancel", new { }, null)).StatusCode); // thiếu CSRF
+    }
+
+    [Fact]
     public async Task Store_failure_is_masked_500()
     {
         using var s = await LoginAsync();

@@ -5,8 +5,8 @@ namespace DeCakes.Infrastructure.Quotes;
 /// <summary>
 /// Allowlist mã SIGNAL (SQLSTATE 45000, MESSAGE_TEXT) riêng cho từng procedure ghi báo giá, gồm các guard mà procedure đó gọi.
 /// Mã ngoài danh sách của đúng procedure (kể cả mã của procedure khác) không được ánh xạ và lan ra thành lỗi 500 đã che.
-/// Nguồn: database/install/02_procedures.sql (sp_withdraw_quote, các guard) và migrations/V005__subscription_payments.sql
-/// (sp_create_quote, sp_revise_quote, sp_guard_bakery_entitled).
+/// Nguồn có hiệu lực: migrations/V008__request_responses.sql (sp_create_quote, sp_revise_quote), V005 (sp_guard_bakery_entitled)
+/// và install/02 (sp_withdraw_quote, các guard khác).
 /// </summary>
 internal static class QuoteProcedureErrors
 {
@@ -21,7 +21,7 @@ internal static class QuoteProcedureErrors
         ["NOT_BAKERY_MEMBER"] = QuoteWriteOutcome.BakeryNotFound,
     };
 
-    // sp_guard_bakery_active, sp_guard_quote_design, sp_guard_bakery_entitled, sp_guard_quote_content.
+    // Chung cho tạo và sửa: sp_guard_bakery_active, sp_guard_quote_design, sp_guard_bakery_entitled, sp_guard_quote_content và quá hạn (V008).
     private static readonly Dictionary<string, QuoteWriteOutcome> Content = new(StringComparer.Ordinal)
     {
         ["BAKERY_NOT_FOUND"] = QuoteWriteOutcome.BakeryNotFound,
@@ -32,6 +32,7 @@ internal static class QuoteProcedureErrors
         ["BAKERY_SUBSCRIPTION_INACTIVE"] = QuoteWriteOutcome.BakerySubscriptionInactive,
         ["QUOTE_INVALID_PRICE"] = QuoteWriteOutcome.InvalidPrice,
         ["QUOTE_INVALID_TIMES"] = QuoteWriteOutcome.InvalidTimes,
+        ["REQUEST_OVERDUE"] = QuoteWriteOutcome.RequestOverdue,
     };
 
     public static readonly IReadOnlyDictionary<string, QuoteWriteOutcome> Create = Merge(Member, Content, new()

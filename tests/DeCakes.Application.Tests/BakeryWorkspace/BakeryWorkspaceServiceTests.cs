@@ -8,7 +8,7 @@ public class BakeryWorkspaceServiceTests
     private readonly FakeStore _store = new();
     private readonly BakeryWorkspaceService _service;
 
-    public BakeryWorkspaceServiceTests() => _service = new BakeryWorkspaceService(_store);
+    public BakeryWorkspaceServiceTests() => _service = new BakeryWorkspaceService(_store, TimeProvider.System);
 
     private static CancellationToken Ct => CancellationToken.None;
 
@@ -54,9 +54,43 @@ public class BakeryWorkspaceServiceTests
         Assert.IsType<BakeryInboxRequestResult.RequestNotFound>(await _service.GetInboxRequestAsync(7, 9, 1, Ct));
 
         _store.Request = new BakeryInboxRequestDto(1, "open", "T", "Ý", null, 1m, "VND", null, null, null, null,
-            DateTime.UtcNow, null, "pending", null, DateTime.UtcNow, null);
-        Assert.Same(_store.Request, Assert.IsType<BakeryInboxRequestResult.Ok>(await _service.GetInboxRequestAsync(7, 9, 1, Ct)).Request);
+            DateTime.UtcNow.AddDays(1), null, "pending", null, DateTime.UtcNow, null, null, "Khách", "open", null, null);
+        Assert.Equal(_store.Request, Assert.IsType<BakeryInboxRequestResult.Ok>(await _service.GetInboxRequestAsync(7, 9, 1, Ct)).Request);
         Assert.Equal((7L, 9L, 1L), _store.LastFind);
+    }
+
+    [Theory]
+    [InlineData("open", "open", "overdue")]
+    [InlineData("ordered", "ordered_here", "ordered_here")]
+    [InlineData("cancelled", "customer_cancelled", "customer_cancelled")]
+    public async Task Only_open_requests_past_their_pickup_time_become_overdue(string requestStatus, string stored, string expected)
+    {
+        _store.Member = true;
+        _store.Request = new BakeryInboxRequestDto(1, requestStatus, "T", "Ý", null, 1m, "VND", null, null, null, null,
+            DateTime.UtcNow.AddSeconds(-1), null, "pending", null, DateTime.UtcNow, null, null, "Khách", stored, null, null);
+
+        Assert.Equal(expected, Assert.IsType<BakeryInboxRequestResult.Ok>(await _service.GetInboxRequestAsync(7, 9, 1, Ct)).Request.Outcome);
+    }
+
+    [Fact]
+    public async Task Decline_validates_and_normalizes_the_reason_before_writing()
+    {
+        Assert.IsType<DeclineRequestResult.ValidationFailed>(await _service.DeclineAsync(7, 9, 1, new DeclineRequestInput(" \n "), Ct));
+        Assert.Null(_store.LastDecline);
+
+        _store.DeclineOutcome = RespondRequestOutcome.QuoteMustBeWithdrawn;
+        var failed = Assert.IsType<DeclineRequestResult.Failed>(await _service.DeclineAsync(7, 9, 1, new DeclineRequestInput(" Kín lịch "), Ct));
+        Assert.Equal(RespondRequestOutcome.QuoteMustBeWithdrawn, failed.Reason);
+        Assert.Equal((7L, 9L, 1L, "Kín lịch"), _store.LastDecline);
+    }
+
+    [Fact]
+    public async Task Mark_viewed_writes_only_for_a_request_the_member_can_read()
+    {
+        Assert.Equal(RespondRequestOutcome.BakeryNotFound, await _service.MarkViewedAsync(7, 9, 1, Ct));
+        _store.Member = true;
+        Assert.Equal(RespondRequestOutcome.RequestNotFound, await _service.MarkViewedAsync(7, 9, 1, Ct));
+        Assert.Equal(0, _store.Views);
     }
 
     private sealed class FakeStore : IBakeryWorkspaceStore
@@ -68,6 +102,25 @@ public class BakeryWorkspaceServiceTests
         public (long, long, string?, string?, int, int)? LastList { get; private set; }
 
         public (long, long, long)? LastFind { get; private set; }
+
+        public (long, long, long, string)? LastDecline { get; private set; }
+
+        public RespondRequestOutcome DeclineOutcome { get; set; }
+
+        public int Views { get; private set; }
+
+        public Task MarkViewedAsync(long userId, long bakeryId, long requestId, CancellationToken cancellationToken)
+        {
+            Views++;
+            return Task.CompletedTask;
+        }
+
+        public Task<RespondRequestOutcome> DeclineAsync(
+            long userId, long bakeryId, long requestId, string reason, CancellationToken cancellationToken)
+        {
+            LastDecline = (userId, bakeryId, requestId, reason);
+            return Task.FromResult(DeclineOutcome);
+        }
 
         public Task<IReadOnlyList<WorkspaceBakeryDto>> ListMemberBakeriesAsync(long userId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<WorkspaceBakeryDto>>([]);

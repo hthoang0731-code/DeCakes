@@ -327,7 +327,8 @@ public class MySqlBakeryWorkspaceStoreTests(MySqlTestDatabase database)
 
         Assert.Equal(new BakeryInboxRequestDto(
             id, DesignRequestStatuses.Open, "Tối giản", values.IdeaDescription, null, values.BudgetMax, "VND", null, 65_535, null,
-            values.InscriptionText, values.PickupAtUtc, cake, RequestBakeryStatuses.Pending, null, sent.SentAt, null, "Quận 3"), detail);
+            values.InscriptionText, values.PickupAtUtc, cake, RequestBakeryStatuses.Pending, null, sent.SentAt, null, "Quận 3",
+            "Người thử", BakeryRequestOutcomes.Open, null, null), detail);
     }
 
     [MySqlFact]

@@ -111,6 +111,28 @@ public class DesignRequestsController(IDesignRequestService service) : Controlle
     public async Task<IActionResult> ListBakeries(long id, CancellationToken cancellationToken) =>
         await service.ListBakeriesAsync(CustomerId, id, cancellationToken) is { } bakeries ? Ok(bakeries) : RequestNotFound();
 
+    /// <summary>Hủy yêu cầu nháp hoặc đang mở. Mọi báo giá đang gửi bị đóng; tiệm thấy "khách đã hủy" và lý do nếu có.</summary>
+    [HttpPost("{id:long:min(1)}/cancel")]
+    [ProducesResponseType<DesignRequestDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Cancel(long id, CancelRequestInput input, CancellationToken cancellationToken) =>
+        await service.CancelAsync(CustomerId, id, input, cancellationToken) switch
+        {
+            CancelRequestResult.Cancelled cancelled => Ok(cancelled.Request),
+            CancelRequestResult.ValidationFailed failed => Validation(failed.Errors),
+            CancelRequestResult.Failed { Reason: CancelRequestOutcome.InvalidArgument } =>
+                Coded(StatusCodes.Status400BadRequest, "INVALID_ARGUMENT", "Tham số không hợp lệ."),
+            CancelRequestResult.Failed { Reason: CancelRequestOutcome.RequestNotFound } => RequestNotFound(),
+            CancelRequestResult.Failed { Reason: CancelRequestOutcome.RequestNotOpen } =>
+                Coded(StatusCodes.Status409Conflict, "REQUEST_NOT_OPEN", "Yêu cầu đã có đơn hoặc đã kết thúc nên không hủy được."),
+            CancelRequestResult.Failed { Reason: CancelRequestOutcome.AccountNotAllowed } =>
+                Coded(StatusCodes.Status403Forbidden, "ACCOUNT_NOT_ALLOWED", "Tài khoản không được phép hủy yêu cầu."),
+            var other => throw new InvalidOperationException($"Kết quả không mong đợi: {other}"),
+        };
+
     // Không tồn tại và thuộc khách khác dùng chung 404 để không lộ sự tồn tại của yêu cầu.
     private ObjectResult RequestNotFound() =>
         Coded(StatusCodes.Status404NotFound, "REQUEST_NOT_FOUND", "Không tìm thấy yêu cầu.");

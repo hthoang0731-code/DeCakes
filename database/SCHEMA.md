@@ -195,12 +195,14 @@ Mục đích: yêu cầu đặt bánh của khách. Vòng đời `draft → open
 | `handover_note` | VARCHAR(500) | có | NULL | Ghi chú nhận/giao, chỉ nên ghi khu vực (thêm ở V007, mới có ở local) |
 | `pickup_at` | DATETIME(3) | không | | UTC |
 | `status` | VARCHAR(20) | không | `'draft'` | |
+| `cancelled_at` | DATETIME(3) | có | NULL | Chỉ có khi khách hủy yêu cầu (thêm ở V008, mới có ở local) |
+| `cancel_reason` | VARCHAR(500) | có | NULL | Lý do khách hủy, tùy chọn; tiệm đã nhận xem được (V008) |
 | `is_demo` | TINYINT(1) | không | 0 | |
 | `created_at`, `updated_at` | DATETIME(3) | không | `UTC_TIMESTAMP(3)` | |
 
 - PK `pk_design_requests (id)`. UNIQUE `uq_design_requests_id_customer (id, customer_id)` (đích FK ghép từ `orders`).
 - FK: `fk_design_requests_customer`, `fk_design_requests_cake`.
-- CHECK: `chk_design_requests_budget` (`budget_max > 0` và nếu có `budget_min` thì `0 <= budget_min <= budget_max`); `chk_design_requests_currency`; `chk_design_requests_servings` (NULL hoặc > 0); `chk_design_requests_pickup` (`pickup_at > created_at`); `chk_design_requests_status` in (`draft`, `open`, `ordered`, `cancelled`); `chk_design_requests_is_demo`.
+- CHECK: `chk_design_requests_budget` (`budget_max > 0` và nếu có `budget_min` thì `0 <= budget_min <= budget_max`); `chk_design_requests_currency`; `chk_design_requests_servings` (NULL hoặc > 0); `chk_design_requests_pickup` (`pickup_at > created_at`); `chk_design_requests_status` in (`draft`, `open`, `ordered`, `cancelled`); `chk_design_requests_is_demo`; `chk_design_requests_cancelled` (V008: có `cancelled_at` thì phải `cancelled`; có `cancel_reason` thì phải có `cancelled_at`).
 - Index: `ix_design_requests_customer_status (customer_id, status)`, `ix_design_requests_status_pickup (status, pickup_at)`.
 - Ảnh tham khảo của khách nằm ở `media_assets` (không có cột ảnh ở bảng này). Không có cột riêng cho hương vị nhiều lựa chọn hay ảnh; chỉ một `flavor` dạng chuỗi.
 
@@ -223,7 +225,7 @@ Mục đích: yêu cầu được gửi đến những tiệm nào. Trạng thá
 - FK: `fk_request_bakeries_request`, `fk_request_bakeries_bakery`.
 - CHECK: `chk_request_bakeries_status` in (`pending`, `viewed`, `quoted`, `declined`); `chk_request_bakeries_responded` (nếu `quoted`/`declined` thì `responded_at` NOT NULL).
 - Index: `ix_request_bakeries_bakery_status (bakery_id, status)`.
-- Thêm dòng chỉ qua `sp_send_request_to_bakery`. Các chuyển trạng thái `viewed` và `declined` **không có procedure** (xem [STORED_PROCEDURES.md](STORED_PROCEDURES.md), phần khoảng trống).
+- Thêm dòng chỉ qua `sp_send_request_to_bakery`. `declined` qua `sp_decline_request` (V008); `viewed` là một câu `UPDATE ... WHERE status = 'pending'` của backend.
 
 ### 7. `media_assets`
 
@@ -345,8 +347,8 @@ Trạng thái: `pending_confirmation → confirmed → ready → picked_up`; `pe
 | `bakeries.profile_status` | `draft`, `pending_review`, `active`, `suspended` | không có procedure |
 | `bakery_members.status` | `active`, `removed` | không có procedure |
 | `cakes.visibility` | `draft`, `published`, `hidden` | không có procedure |
-| `design_requests.status` | `draft`, `open`, `ordered`, `cancelled` | `draft→open` (`sp_send_request_to_bakery`), `open→ordered` (`sp_accept_quote`), `→cancelled` (`sp_bakery_decide_order` khi từ chối). Tạo `draft` và khách hủy: không có procedure |
-| `request_bakeries.status` | `pending`, `viewed`, `quoted`, `declined` | `pending→quoted` (`sp_create_quote`). `viewed`, `declined`: không có procedure |
+| `design_requests.status` | `draft`, `open`, `ordered`, `cancelled` | `draft→open` (`sp_send_request_to_bakery`), `open→ordered` (`sp_accept_quote`), `→cancelled` (`sp_bakery_decide_order` khi từ chối). Khách hủy `draft`/`open→cancelled`: `sp_cancel_design_request` (V008). Tạo `draft`: không có procedure |
+| `request_bakeries.status` | `pending`, `viewed`, `quoted`, `declined` | `pending`/`viewed→quoted` (`sp_create_quote`), `→declined` (`sp_decline_request`, V008). `pending→viewed`: backend UPDATE trực tiếp |
 | `quotes.status` | `submitted`, `withdrawn`, `superseded`, `accepted`, `not_selected` | cả 5 trạng thái đều do procedure |
 | `orders.status` | `pending_confirmation`, `confirmed`, `rejected_by_bakery`, `ready`, `picked_up`, `cancelled` | tạo `pending_confirmation` (`sp_accept_quote`), `confirmed`/`rejected_by_bakery` (`sp_bakery_decide_order`). `ready`, `picked_up`, `cancelled`: không có procedure |
 

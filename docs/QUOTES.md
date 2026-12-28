@@ -76,7 +76,7 @@ Kiểm tra lại giờ nhận khi khách chọn báo giá thuộc phần Orders:
 
   Lý do: revise/withdraw suy ra tiệm từ báo giá, nên một user thuộc cả tiệm A và B có thể thao tác báo giá của B qua route của A nếu không chặn. Procedure kiểm tra lại quyền thành viên dưới khóa.
 - Gọi bằng `CommandType.StoredProcedure`. OUT `p_quote_id`/`p_new_quote_id` đọc kiểu `Int64`; NULL hoặc kiểu khác ném lỗi (500), không đoán id. Sau CALL, service đọc lại phiên bản trong cùng phạm vi tiệm/yêu cầu của actor.
-- Lỗi nghiệp vụ chỉ được ánh xạ khi `SqlState = 45000` và `Message` khớp đúng allowlist **của chính procedure đó**, gồm các guard nó gọi (`QuoteProcedureErrors`). Kiểm thử đối chiếu allowlist với bản có hiệu lực: create/revise theo V005, withdraw và các guard theo install/02. Mã của procedure khác, lỗi CHECK/UNIQUE, deadlock, dữ liệu quá dài… trả 500 đã che chi tiết.
+- Lỗi nghiệp vụ chỉ được ánh xạ khi `SqlState = 45000` và `Message` khớp đúng allowlist **của chính procedure đó**, gồm các guard nó gọi (`QuoteProcedureErrors`). Kiểm thử đối chiếu allowlist với bản có hiệu lực: create/revise theo V008, withdraw và các guard theo install/02. Mã của procedure khác, lỗi CHECK/UNIQUE, deadlock, dữ liệu quá dài… trả 500 đã che chi tiết.
 
 | Kết quả | HTTP / code |
 | --- | --- |
@@ -85,7 +85,7 @@ Kiểm tra lại giờ nhận khi khách chọn báo giá thuộc phần Orders:
 | Báo giá không thuộc đúng tiệm/yêu cầu (`QUOTE_NOT_FOUND`) | 404 `QUOTE_NOT_FOUND` |
 | `INVALID_ARGUMENT`, `QUOTE_INVALID_PRICE`, `QUOTE_INVALID_TIMES` | 400 cùng mã |
 | `DESIGN_ASSET_NOT_FOUND`, `DESIGN_ASSET_WRONG_REQUEST`, `DESIGN_ASSET_WRONG_BAKERY` | 400 `DESIGN_ASSET_INVALID` |
-| `REQUEST_NOT_OPEN`, `REQUEST_DECLINED_BY_BAKERY`, `QUOTE_ALREADY_EXISTS`, `QUOTE_ALREADY_ACCEPTED`, `QUOTE_NOT_CURRENT`, `BAKERY_NOT_ACTIVE`, `BAKERY_SUBSCRIPTION_INACTIVE` | 409 cùng mã |
+| `REQUEST_NOT_OPEN`, `REQUEST_OVERDUE` (tạo/sửa khi đã tới giờ khách muốn nhận, từ V008), `REQUEST_DECLINED_BY_BAKERY`, `QUOTE_ALREADY_EXISTS`, `QUOTE_ALREADY_ACCEPTED`, `QUOTE_NOT_CURRENT`, `BAKERY_NOT_ACTIVE`, `BAKERY_SUBSCRIPTION_INACTIVE` | 409 cùng mã |
 
 ### Quy tắc SQL được giữ nguyên
 

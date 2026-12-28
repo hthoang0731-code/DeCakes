@@ -20,6 +20,5 @@ public static class OrderDecisions
     public const string Confirm = "confirm";
     public const string Reject = "reject";
 
-    // Lý do từ chối: orders.rejection_reason VARCHAR(500), đếm theo ký tự Unicode.
-    public const int RejectionReasonMaxLength = 500;
+    // Lý do từ chối theo quy tắc chung ReasonText (Application/Common).
 }

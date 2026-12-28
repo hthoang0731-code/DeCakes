@@ -1,4 +1,3 @@
-using System.Text;
 using DeCakes.Application.Common;
 using DeCakes.Application.DesignRequests;
 using DeCakes.Domain.Orders;
@@ -44,8 +43,6 @@ public abstract record SaveOrderResult
 
 public sealed class OrderService(IOrderStore store) : IOrderService
 {
-    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-
     public Task<ListOrdersResult> ListForCustomerAsync(
         long customerId, string? status, int? page, int? pageSize, CancellationToken cancellationToken) =>
         ListAsync(status, page, pageSize, (filter, number, size) =>
@@ -73,7 +70,7 @@ public sealed class OrderService(IOrderStore store) : IOrderService
         long actorUserId, long bakeryId, long orderId, OrderDecisionInput input, CancellationToken cancellationToken)
     {
         var errors = new Dictionary<string, string[]>();
-        var reason = Reason(input.Reason, errors);
+        var reason = ReasonText.Normalize(input.Reason, errors);
         switch (input.Decision)
         {
             case OrderDecisions.Confirm when reason is not null:
@@ -93,34 +90,6 @@ public sealed class OrderService(IOrderStore store) : IOrderService
 
         var result = await store.DecideAsync(actorUserId, bakeryId, orderId, input.Decision!, reason, cancellationToken);
         return await ReadBackAsync(result, id => store.FindForBakeryAsync(actorUserId, bakeryId, id, cancellationToken));
-    }
-
-    // Trim, chuẩn hóa NFC, tối đa 500 ký tự Unicode như VARCHAR(500) utf8mb4; cho phép xuống dòng/tab. Rỗng thành null.
-    private static string? Reason(string? raw, Dictionary<string, string[]> errors)
-    {
-        var value = raw?.Trim();
-        if (string.IsNullOrEmpty(value)) return null;
-
-        try
-        {
-            // UTF-16 lỗi (surrogate lẻ) sẽ bị driver thay bằng U+FFFD: từ chối thay vì lưu sai.
-            value = value.Normalize(NormalizationForm.FormC);
-            StrictUtf8.GetByteCount(value);
-        }
-        catch (ArgumentException)
-        {
-            errors["reason"] = ["Lý do chứa ký tự Unicode không hợp lệ."];
-            return null;
-        }
-
-        if (value.EnumerateRunes().Count() > OrderDecisions.RejectionReasonMaxLength
-            || value.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t')))
-        {
-            errors["reason"] = [$"Lý do tối đa {OrderDecisions.RejectionReasonMaxLength} ký tự, không chứa ký tự điều khiển ngoài xuống dòng và tab."];
-            return null;
-        }
-
-        return value;
     }
 
     // Procedure không trả result set: đọc lại đơn theo đúng phạm vi của actor; không đọc lại được thì không coi là thành công.

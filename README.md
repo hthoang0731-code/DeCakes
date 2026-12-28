@@ -216,7 +216,7 @@ Các endpoint GET công khai, không yêu cầu đăng nhập hoặc CSRF token.
 
 ## Yêu cầu đặt bánh (DesignRequests)
 
-Phần của khách: tạo và sửa yêu cầu, gửi đến từng tiệm, xem tiệm đã nhận. Mọi endpoint dùng policy `Customer`; customer id lấy từ claim của cookie, không lấy từ body. Thao tác ghi cần header `X-CSRF-TOKEN` như Accounts.
+Phần của khách: tạo, sửa và hủy yêu cầu, gửi đến từng tiệm, xem tiệm đã nhận. Mọi endpoint dùng policy `Customer`; customer id lấy từ claim của cookie, không lấy từ body. Thao tác ghi cần header `X-CSRF-TOKEN` như Accounts.
 
 | Endpoint | Mô tả | Thành công |
 | --- | --- | --- |
@@ -226,6 +226,7 @@ Phần của khách: tạo và sửa yêu cầu, gửi đến từng tiệm, xem
 | `PUT /api/design-requests/{id}` | Thay toàn bộ nội dung, chỉ khi còn `draft` | 200 |
 | `POST /api/design-requests/{id}/bakeries/{bakeryId}` | Gửi đến **một** tiệm qua `sp_send_request_to_bakery`. Lần gửi đầu chuyển `draft` → `open` | 201, `Location` tới danh sách tiệm, thông tin tiệm vừa nhận |
 | `GET /api/design-requests/{id}/bakeries` | Các tiệm đã nhận, trạng thái (`pending`, `viewed`, `quoted`, `declined`), lý do từ chối nếu có | 200 |
+| `POST /api/design-requests/{id}/cancel` | Hủy yêu cầu `draft`/`open` của chính khách. Body `{ "reason": "..." }`, lý do tùy chọn, tối đa 500 ký tự. Báo giá đang gửi chuyển `not_selected`; tiệm đã nhận thấy lý do | 200, yêu cầu đọc lại |
 
 Ví dụ tạo yêu cầu (sau khi đăng nhập và lấy CSRF token):
 
@@ -273,6 +274,8 @@ Kiểm tra dữ liệu (theo `design_requests` trong `01_schema.sql`):
 
 Lưu nháp chỉ cần giờ nhận ở tương lai; mốc 24 giờ và 12 tháng kiểm tra lúc gửi.
 
+**Hủy và quá hạn (cần [migration V008](database/migrations/V008__request_responses.sql), mới kiểm thử local).** Chi tiết yêu cầu có thêm `cancelledAt`, `cancelReason` (chỉ có khi khách tự hủy) và `isOverdue`; danh sách có `isOverdue`. `isOverdue = true` khi yêu cầu còn `open` mà đã tới giờ nhận: tiệm không tạo hoặc sửa báo giá được nữa, nhưng khách vẫn chọn được báo giá còn hạn. Hủy và chọn báo giá đồng thời: chỉ một thao tác có hiệu lực. Yêu cầu đã có đơn thì trả 409 `REQUEST_NOT_OPEN`.
+
 **Quy tắc sửa draft (quyết định ở tầng ứng dụng):** chỉ sửa được khi yêu cầu còn `draft`. Chú thích trong `01_schema.sql` cho phép sửa cả `draft`/`open`; ứng dụng chặt hơn để mọi tiệm báo giá trên cùng một nội dung. SQL nguồn không bị sửa. Kiểm tra `draft` và ghi nằm trong cùng một câu `UPDATE ... WHERE status = 'draft'`, nên không thể sửa sau khi lần gửi tiệm đồng thời đã chuyển yêu cầu sang `open`. Sửa với dữ liệu không đổi vẫn trả 200.
 
 Ánh xạ lỗi (ProblemDetails có thêm `code`):
@@ -296,8 +299,8 @@ Mã SIGNAL được nhận diện khi `SqlState = 45000` và `Message` trùng đ
 
 Giới hạn hiện tại:
 
-- Chưa có ảnh tham khảo (upload, `media_assets`), hủy yêu cầu, AI tạo ảnh.
-- Tiệm đã đọc được yêu cầu nhận được (mục dưới), nhưng chưa đánh dấu đã xem/từ chối được; đã có đọc lịch sử và tạo/sửa/rút báo giá; chọn báo giá tạo đơn xem mục Đơn hàng.
+- Chưa có ảnh tham khảo (upload, `media_assets`), AI tạo ảnh.
+- Tiệm đọc, ghi nhận đã xem và từ chối yêu cầu (mục dưới); đã có đọc lịch sử và tạo/sửa/rút báo giá; chọn báo giá tạo đơn xem mục Đơn hàng.
 - Khách chọn tiệm từ Catalog (`GET /api/bakeries`); endpoint gửi tiệm nhận `bakeryId` đã biết.
 - Mẫu bánh truyền cảm hứng được kiểm tra lúc tạo/sửa; nếu tiệm ẩn mẫu sau đó, yêu cầu vẫn giữ liên kết (khóa ngoại chỉ bảo đảm mẫu tồn tại).
 
@@ -310,6 +313,8 @@ Phần của thành viên tiệm, **chỉ đọc**: tiệm của tôi và các y
 | `GET /api/bakery-workspace/bakeries` | Các tiệm mà user là thành viên `active` | 200 `[{ bakeryId, name, profileStatus, memberRole }]` |
 | `GET /api/bakery-workspace/bakeries/{bakeryId}/requests?status=&requestStatus=&page=&pageSize=` | Yêu cầu đã gửi đến tiệm (`request_bakeries`), sắp xếp `sent_at DESC, request_bakeries.id DESC`. `status` lọc trạng thái lần gửi (`pending`, `viewed`, `quoted`, `declined`), `requestStatus` lọc trạng thái yêu cầu (`draft`, `open`, `ordered`, `cancelled`). `page ≥ 1`, `pageSize` mặc định 20, tối đa 100 | 200 `{ items, page, pageSize, totalCount }` |
 | `GET /api/bakery-workspace/bakeries/{bakeryId}/requests/{requestId}` | Nội dung yêu cầu và trạng thái lần gửi đến tiệm | 200 |
+| `POST /api/bakery-workspace/bakeries/{bakeryId}/requests/{requestId}/viewed` | Ghi nhận đã xem (`pending` → `viewed`), không có body. Gọi lặp an toàn, không đổi `quoted`/`declined` | 204 |
+| `POST /api/bakery-workspace/bakeries/{bakeryId}/requests/{requestId}/decline` | Từ chối, body `{ "reason": "..." }` bắt buộc, tối đa 500 ký tự, khách xem được. Không đổi lại. Được cả khi tiệm hết gói hoặc bị đình chỉ | 200, yêu cầu đọc lại |
 
 Ví dụ: `GET /api/bakery-workspace/bakeries/9/requests?status=pending&pageSize=10`
 
@@ -325,7 +330,9 @@ Ví dụ: `GET /api/bakery-workspace/bakeries/9/requests?status=pending&pageSize
       "pickupAt": "2026-10-20T02:30:00Z",
       "requestStatus": "open",
       "status": "pending",
-      "sentAt": "2026-10-16T03:12:45.120Z"
+      "sentAt": "2026-10-16T03:12:45.120Z",
+      "customerName": "Nguyễn Văn A",
+      "outcome": "open"
     }
   ],
   "page": 1,
@@ -334,14 +341,18 @@ Ví dụ: `GET /api/bakery-workspace/bakeries/9/requests?status=pending&pageSize
 }
 ```
 
-Chi tiết `GET /api/bakery-workspace/bakeries/9/requests/15` trả thêm `ideaDescription`, `sizeDescription`, `servings`, `flavor`, `inscriptionText`, `inspiredByCakeId`, `declineReason`, `respondedAt`. Không có email, số điện thoại, tên, `password_hash` hay id tài khoản khách, và chưa có ảnh vì upload chưa triển khai.
+Chi tiết `GET /api/bakery-workspace/bakeries/9/requests/15` trả thêm `ideaDescription`, `sizeDescription`, `servings`, `flavor`, `inscriptionText`, `inspiredByCakeId`, `handoverNote`, `declineReason`, `respondedAt`, `cancelledAt`, `cancelReason`. Về khách chỉ có họ tên (`customerName`); không có email, số điện thoại, `password_hash` hay id tài khoản, và chưa có ảnh vì upload chưa triển khai.
+
+`outcome` (cả danh sách và chi tiết) là kết quả với riêng tiệm đang xem: `open`, `overdue` (còn mở nhưng đã tới giờ nhận), `customer_cancelled`, `chose_other` (khách đã chọn tiệm khác, không nêu tên hay giá), `ordered_here`. Yêu cầu `cancelled` do đơn bị từ chối vẫn là `chose_other`/`ordered_here`.
+
+Lỗi khi ghi: 404 `BAKERY_NOT_FOUND`, `REQUEST_NOT_FOUND`; 409 `QUOTE_MUST_BE_WITHDRAWN` (còn báo giá hiện hành, phải rút trước), `REQUEST_DECLINED_BY_BAKERY` (đã từ chối), `REQUEST_NOT_OPEN`.
 
 Quyền đọc:
 
 - Được đọc khi user `active`, có role `bakery` và là thành viên `active` (owner hoặc staff) của tiệm, giống `sp_guard_active_bakery_member`. Thành viên `removed` không đọc được.
 - Điều kiện thành viên nằm ngay trong từng truy vấn đọc (`EXISTS` trên `bakery_members` và `users`), không chỉ kiểm tra một lần ở controller. `bakeryId` trên route chỉ là tham số tra cứu, không phải bằng chứng có quyền.
 - Tiệm `draft`/`pending_review`/`suspended` vẫn được thành viên active xem lịch sử. Quyền nhận yêu cầu hay gửi báo giá sẽ được kiểm tra riêng ở thao tác ghi (procedure đòi tiệm `active`).
-- GET không đổi `pending` → `viewed` và không cập nhật thời gian nào.
+- GET không đổi `pending` → `viewed` và không cập nhật thời gian nào; giao diện gọi `POST .../viewed` khi mở chi tiết.
 
 Ánh xạ lỗi (ProblemDetails có thêm `code`):
 
@@ -356,7 +367,7 @@ Quyền đọc:
 Giới hạn hiện tại:
 
 - Đăng ký tiệm, hồ sơ, thành viên: xem mục Onboarding bên dưới.
-- Chưa có đánh dấu đã xem hoặc từ chối yêu cầu. Ghi báo giá: mục Báo giá bên dưới.
+- Ghi báo giá: mục Báo giá bên dưới.
 
 ## Báo giá
 

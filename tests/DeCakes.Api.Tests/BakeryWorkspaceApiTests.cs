@@ -226,7 +226,7 @@ public class BakeryWorkspaceApiTests
     }
 
     [Fact]
-    public async Task Detail_and_list_expose_request_content_but_no_customer_account_data()
+    public async Task Detail_and_list_expose_request_content_but_only_the_customers_name()
     {
         using var app = NewApp();
         var (customer, _) = await LoginAsync(app, "khach-bi-mat@example.com", SystemRoles.Customer);
@@ -245,11 +245,11 @@ public class BakeryWorkspaceApiTests
             var item = (await JsonAsync(listResponse)).GetProperty("items")[0];
 
             Assert.Equal(
-                ["budgetMax", "budgetMin", "currency", "declineReason", "flavor", "handoverNote", "ideaDescription", "inscriptionText", "inspiredByCakeId",
-                 "pickupAt", "requestId", "requestStatus", "respondedAt", "sentAt", "servings", "sizeDescription", "status", "title"],
+                ["budgetMax", "budgetMin", "cancelReason", "cancelledAt", "currency", "customerName", "declineReason", "flavor", "handoverNote",
+                 "ideaDescription", "inscriptionText", "inspiredByCakeId", "outcome", "pickupAt", "requestId", "requestStatus", "respondedAt", "sentAt", "servings", "sizeDescription", "status", "title"],
                 detail.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
             Assert.Equal(
-                ["budgetMax", "budgetMin", "currency", "pickupAt", "requestId", "requestStatus", "sentAt", "status", "title"],
+                ["budgetMax", "budgetMin", "currency", "customerName", "outcome", "pickupAt", "requestId", "requestStatus", "sentAt", "status", "title"],
                 item.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
             foreach (var text in new[] { detailText, listText })
             {
@@ -257,11 +257,13 @@ public class BakeryWorkspaceApiTests
                 Assert.DoesNotContain("email", text, StringComparison.OrdinalIgnoreCase);
                 Assert.DoesNotContain("phone", text, StringComparison.OrdinalIgnoreCase);
                 Assert.DoesNotContain("password", text, StringComparison.OrdinalIgnoreCase);
-                Assert.DoesNotContain("customer", text, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("customerId", text, StringComparison.OrdinalIgnoreCase);
             }
 
             Assert.Equal(id, detail.GetProperty("requestId").GetInt64());
             Assert.Equal(DesignRequestStatuses.Open, detail.GetProperty("requestStatus").GetString());
+            Assert.Equal(InMemoryBakeryWorkspaceStore.CustomerName, detail.GetProperty("customerName").GetString());
+            Assert.Equal(BakeryRequestOutcomes.Open, detail.GetProperty("outcome").GetString());
             Assert.Equal(RequestBakeryStatuses.Pending, detail.GetProperty("status").GetString());
             Assert.Equal("Bánh hai tầng, tông hồng.", detail.GetProperty("ideaDescription").GetString());
             Assert.Equal(1_200_000.50m, detail.GetProperty("budgetMax").GetDecimal());
@@ -393,6 +395,112 @@ public class BakeryWorkspaceApiTests
             Assert.Equal(before, await TextAsync(customer, $"/api/design-requests/{id}/bakeries"));
             Assert.Equal(requestBefore, await TextAsync(customer, $"/api/design-requests/{id}"));
             Assert.Contains("\"status\":\"pending\"", before);
+        }
+    }
+
+    // ---------- Đã xem, từ chối, kết quả ----------
+
+    private static async Task<HttpResponseMessage> PostAsync(ApiClient client, string url, object? body = null) =>
+        await client.PostAsync(url, body, await client.GetCsrfTokenAsync());
+
+    [Fact]
+    public async Task Viewed_moves_pending_once_and_hides_other_bakeries()
+    {
+        using var app = NewApp();
+        var (customer, _) = await LoginAsync(app, "khach@example.com", SystemRoles.Customer);
+        var (member, memberId) = await LoginAsync(app, "tiem@example.com");
+        using (customer)
+        using (member)
+        {
+            app.BakeryWorkspace.AddMember(BakeryA, memberId);
+            var id = await SendRequestAsync(customer, "Yêu cầu", BakeryA, BakeryB);
+            var url = $"{Base}/{BakeryA}/requests/{id}/viewed";
+
+            Assert.Equal(HttpStatusCode.BadRequest, (await member.PostAsync(url, null, null)).StatusCode); // thiếu CSRF
+            Assert.Equal(HttpStatusCode.NoContent, (await PostAsync(member, url)).StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent, (await PostAsync(member, url)).StatusCode);
+
+            var bakeries = (await JsonAsync(await customer.GetAsync($"/api/design-requests/{id}/bakeries"))).EnumerateArray().ToList();
+            Assert.Equal(["viewed", "pending"], bakeries.Select(b => b.GetProperty("status").GetString()));
+
+            await AssertProblemCodeAsync(await PostAsync(member, $"{Base}/{BakeryB}/requests/{id}/viewed"), HttpStatusCode.NotFound, "BAKERY_NOT_FOUND");
+            await AssertProblemCodeAsync(await PostAsync(member, $"{Base}/{BakeryA}/requests/999/viewed"), HttpStatusCode.NotFound, "REQUEST_NOT_FOUND");
+            Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(customer, url)).StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Decline_requires_a_reason_is_final_and_is_visible_to_the_customer()
+    {
+        using var app = NewApp();
+        var (customer, _) = await LoginAsync(app, "khach@example.com", SystemRoles.Customer);
+        var (member, memberId) = await LoginAsync(app, "tiem@example.com");
+        using (customer)
+        using (member)
+        {
+            app.BakeryWorkspace.AddMember(BakeryA, memberId);
+            var id = await SendRequestAsync(customer, "Yêu cầu", BakeryA, BakeryB);
+            var url = $"{Base}/{BakeryA}/requests/{id}/decline";
+
+            foreach (var reason in new[] { null, "  ", new string('a', 501) })
+            {
+                var invalid = await PostAsync(member, url, new { reason });
+                Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+                Assert.True((await JsonAsync(invalid)).GetProperty("errors").TryGetProperty("reason", out _));
+            }
+
+            app.DesignRequests.SetSendStatus(id, BakeryA, RequestBakeryStatuses.Quoted);
+            await AssertProblemCodeAsync(await PostAsync(member, url, new { reason = "Bận" }), HttpStatusCode.Conflict, "QUOTE_MUST_BE_WITHDRAWN");
+            app.DesignRequests.SetSendStatus(id, BakeryA, RequestBakeryStatuses.Viewed);
+
+            var declined = await PostAsync(member, url, new { reason = " Kín lịch " });
+            Assert.Equal(HttpStatusCode.OK, declined.StatusCode);
+            Assert.Equal(("declined", "Kín lịch"), ((await JsonAsync(declined)).GetProperty("status").GetString()!,
+                (await JsonAsync(declined)).GetProperty("declineReason").GetString()!));
+            await AssertProblemCodeAsync(await PostAsync(member, url, new { reason = "Lần hai" }), HttpStatusCode.Conflict, "REQUEST_DECLINED_BY_BAKERY");
+
+            var seen = (await JsonAsync(await customer.GetAsync($"/api/design-requests/{id}/bakeries")))[0];
+            Assert.Equal("Kín lịch", seen.GetProperty("declineReason").GetString());
+            Assert.Equal(DesignRequestStatuses.Open, app.DesignRequests.StatusOf(id));
+            await AssertProblemCodeAsync(await PostAsync(member, $"{Base}/{BakeryB}/requests/{id}/decline", new { reason = "x" }),
+                HttpStatusCode.NotFound, "BAKERY_NOT_FOUND");
+        }
+    }
+
+    [Fact]
+    public async Task Outcome_tells_each_bakery_only_its_own_result()
+    {
+        using var app = NewApp();
+        var (customer, _) = await LoginAsync(app, "khach@example.com", SystemRoles.Customer);
+        var (member, memberId) = await LoginAsync(app, "tiem@example.com");
+        using (customer)
+        using (member)
+        {
+            app.BakeryWorkspace.AddMember(BakeryA, memberId);
+            var cancelled = await SendRequestAsync(customer, "Khách hủy", BakeryA);
+            var other = await SendRequestAsync(customer, "Chọn tiệm khác", BakeryA, BakeryB);
+            var rejectedElsewhere = await SendRequestAsync(customer, "Đơn ở tiệm khác bị từ chối", BakeryA, BakeryB);
+            var here = await SendRequestAsync(customer, "Chọn tiệm này", BakeryA);
+            var overdue = await SendRequestAsync(customer, "Quá hạn", BakeryA);
+            Assert.Equal(HttpStatusCode.OK, (await PostAsync(customer, $"/api/design-requests/{cancelled}/cancel", new { reason = "Đổi ngày" })).StatusCode);
+            app.DesignRequests.SetOrder(other, BakeryB);
+            app.DesignRequests.SetOrder(rejectedElsewhere, BakeryB, DesignRequestStatuses.Cancelled);
+            app.DesignRequests.SetOrder(here, BakeryA);
+            app.Time.Advance(TimeSpan.FromDays(6));
+
+            // Phiên đăng nhập có thể đã hết hạn sau sáu ngày: đăng nhập lại.
+            Assert.Equal(HttpStatusCode.OK, (await member.LoginAsync("tiem@example.com", Password)).StatusCode);
+            var list = await JsonAsync(await member.GetAsync($"{Base}/{BakeryA}/requests"));
+            var outcomes = list.GetProperty("items").EnumerateArray()
+                .ToDictionary(i => i.GetProperty("requestId").GetInt64(), i => i.GetProperty("outcome").GetString());
+            Assert.Equal("customer_cancelled", outcomes[cancelled]);
+            Assert.Equal("chose_other", outcomes[other]);
+            Assert.Equal("chose_other", outcomes[rejectedElsewhere]);
+            Assert.Equal("ordered_here", outcomes[here]);
+            Assert.Equal("overdue", outcomes[overdue]);
+
+            Assert.Equal("Đổi ngày", (await JsonAsync(await member.GetAsync($"{Base}/{BakeryA}/requests/{cancelled}"))).GetProperty("cancelReason").GetString());
+            Assert.DoesNotContain("Tiệm B", await TextAsync(member, $"{Base}/{BakeryA}/requests/{other}"));
         }
     }
 

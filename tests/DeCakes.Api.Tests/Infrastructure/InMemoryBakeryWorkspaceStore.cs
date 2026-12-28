@@ -1,15 +1,26 @@
 using DeCakes.Application.BakeryWorkspace;
 using DeCakes.Application.DesignRequests;
 using DeCakes.Domain.BakeryWorkspace;
+using DeCakes.Domain.DesignRequests;
 
 namespace DeCakes.Api.Tests.Infrastructure;
 
 /// <summary>
 /// Inbox của tiệm trong bộ nhớ, đọc chung dữ liệu với InMemoryDesignRequestStore để kiểm thử luồng khách gửi → tiệm đọc.
-/// Chỉ đọc, giống store thật. Điều kiện users.status/system_role do kiểm thử MySQL thật bao phủ.
+/// Điều kiện users.status/system_role do kiểm thử MySQL thật bao phủ.
 /// </summary>
 public sealed class InMemoryBakeryWorkspaceStore(InMemoryDesignRequestStore requests) : IBakeryWorkspaceStore
 {
+    public const string CustomerName = "Nguyễn Khách Thử";
+
+    private static string Outcome(InMemoryDesignRequestStore.InboxRow row, long bakeryId) => row.OrderedBakeryId switch
+    {
+        { } ordered when ordered == bakeryId => BakeryRequestOutcomes.OrderedHere,
+        not null => BakeryRequestOutcomes.ChoseOther,
+        null when row.Request.Status == DesignRequestStatuses.Cancelled => BakeryRequestOutcomes.CustomerCancelled,
+        null => BakeryRequestOutcomes.Open,
+    };
+
     private readonly object _gate = new();
     private readonly Dictionary<(long BakeryId, long UserId), (string Role, string Status)> _members = [];
 
@@ -65,7 +76,7 @@ public sealed class InMemoryBakeryWorkspaceStore(InMemoryDesignRequestStore requ
             .ToList();
         var items = matching.Skip((page - 1) * pageSize).Take(pageSize)
             .Select(r => new BakeryInboxItemDto(r.Request.Id, r.Request.Title, r.Request.BudgetMin, r.Request.BudgetMax, r.Request.Currency,
-                r.Request.PickupAt, r.Request.Status, r.Status, r.SentAt))
+                r.Request.PickupAt, r.Request.Status, r.Status, r.SentAt, CustomerName, Outcome(r, bakeryId)))
             .ToList();
         return Task.FromResult<PagedResult<BakeryInboxItemDto>?>(new PagedResult<BakeryInboxItemDto>(items, page, pageSize, matching.Count));
     }
@@ -81,7 +92,27 @@ public sealed class InMemoryBakeryWorkspaceStore(InMemoryDesignRequestStore requ
         var q = row.Request;
         return Task.FromResult<BakeryInboxRequestDto?>(new BakeryInboxRequestDto(
             q.Id, q.Status, q.Title, q.IdeaDescription, q.BudgetMin, q.BudgetMax, q.Currency, q.SizeDescription, q.Servings, q.Flavor,
-            q.InscriptionText, q.PickupAt, q.InspiredByCakeId, row.Status, row.DeclineReason, row.SentAt, row.RespondedAt, q.HandoverNote));
+            q.InscriptionText, q.PickupAt, q.InspiredByCakeId, row.Status, row.DeclineReason, row.SentAt, row.RespondedAt, q.HandoverNote,
+            CustomerName, Outcome(row, bakeryId), q.CancelledAt, q.CancelReason));
+    }
+
+    public Task MarkViewedAsync(long userId, long bakeryId, long requestId, CancellationToken cancellationToken)
+    {
+        ThrowIfFailing();
+        if (IsMember(userId, bakeryId)
+            && requests.InboxRows(bakeryId).Any(r => r.Request.Id == requestId && r.Status == RequestBakeryStatuses.Pending))
+        {
+            requests.SetSendStatus(requestId, bakeryId, RequestBakeryStatuses.Viewed);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task<RespondRequestOutcome> DeclineAsync(
+        long userId, long bakeryId, long requestId, string reason, CancellationToken cancellationToken)
+    {
+        ThrowIfFailing();
+        return Task.FromResult(IsMember(userId, bakeryId) ? requests.Decline(requestId, bakeryId, reason) : RespondRequestOutcome.BakeryNotFound);
     }
 
     private void ThrowIfFailing()

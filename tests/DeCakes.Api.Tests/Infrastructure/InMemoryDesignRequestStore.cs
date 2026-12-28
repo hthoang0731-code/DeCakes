@@ -1,3 +1,4 @@
+using DeCakes.Application.BakeryWorkspace;
 using DeCakes.Application.DesignRequests;
 using DeCakes.Domain.DesignRequests;
 
@@ -17,12 +18,14 @@ public sealed class InMemoryDesignRequestStore(TimeProvider time) : IDesignReque
     private long _nextId = 1;
     private long _nextSentId = 1;
 
-    private sealed record Stored(long Id, long CustomerId, DesignRequestValues Values, string Status, DateTime CreatedAt, DateTime UpdatedAt);
+    private sealed record Stored(long Id, long CustomerId, DesignRequestValues Values, string Status, DateTime CreatedAt, DateTime UpdatedAt,
+        DateTime? CancelledAt = null, string? CancelReason = null, long? OrderedBakeryId = null);
 
     private sealed record SentRow(long Id, long RequestId, long BakeryId, string Status, string? DeclineReason, DateTime SentAt, DateTime? RespondedAt);
 
     /// <summary>Một dòng request_bakeries kèm yêu cầu, như inbox của tiệm đọc được.</summary>
-    internal sealed record InboxRow(long Id, DesignRequestDto Request, string Status, string? DeclineReason, DateTime SentAt, DateTime? RespondedAt);
+    internal sealed record InboxRow(long Id, DesignRequestDto Request, string Status, string? DeclineReason, DateTime SentAt, DateTime? RespondedAt,
+        long? OrderedBakeryId);
 
     public HashSet<long> AvailableCakes { get; } = [];
 
@@ -48,7 +51,7 @@ public sealed class InMemoryDesignRequestStore(TimeProvider time) : IDesignReque
         lock (_gate) return _requests.Single(r => r.Id == id).CustomerId;
     }
 
-    /// <summary>Mô phỏng tiệm phản hồi (thao tác ghi của tiệm chưa triển khai).</summary>
+    /// <summary>Đặt thẳng trạng thái phản hồi của tiệm (ví dụ quoted, do store này không có báo giá).</summary>
     public void SetSendStatus(long requestId, long bakeryId, string status, string? declineReason = null)
     {
         lock (_gate)
@@ -68,6 +71,16 @@ public sealed class InMemoryDesignRequestStore(TimeProvider time) : IDesignReque
         }
     }
 
+    /// <summary>Yêu cầu đã có đơn tại một tiệm; đơn bị từ chối thì yêu cầu về cancelled nhưng vẫn có đơn.</summary>
+    public void SetOrder(long requestId, long bakeryId, string requestStatus = DesignRequestStatuses.Ordered)
+    {
+        lock (_gate)
+        {
+            var index = _requests.FindIndex(r => r.Id == requestId);
+            _requests[index] = _requests[index] with { Status = requestStatus, OrderedBakeryId = bakeryId };
+        }
+    }
+
     internal (string Name, string ProfileStatus)? Bakery(long id)
     {
         lock (_gate) return _bakeries.TryGetValue(id, out var bakery) ? bakery : null;
@@ -78,7 +91,9 @@ public sealed class InMemoryDesignRequestStore(TimeProvider time) : IDesignReque
         lock (_gate)
         {
             return _sent.Where(s => s.BakeryId == bakeryId)
-                .Select(s => new InboxRow(s.Id, ToDto(_requests.Single(r => r.Id == s.RequestId)), s.Status, s.DeclineReason, s.SentAt, s.RespondedAt))
+                .Select(s => (Sent: s, Request: _requests.Single(r => r.Id == s.RequestId)))
+                .Select(x => new InboxRow(x.Sent.Id, ToDto(x.Request), x.Sent.Status, x.Sent.DeclineReason, x.Sent.SentAt, x.Sent.RespondedAt,
+                    x.Request.OrderedBakeryId))
                 .ToList();
         }
     }
@@ -181,6 +196,37 @@ public sealed class InMemoryDesignRequestStore(TimeProvider time) : IDesignReque
         }
     }
 
+    public Task<CancelRequestOutcome> CancelAsync(long requestId, long customerId, string? reason, CancellationToken cancellationToken)
+    {
+        ThrowIfFailing();
+        lock (_gate)
+        {
+            var index = _requests.FindIndex(x => x.Id == requestId && x.CustomerId == customerId);
+            if (index < 0) return Task.FromResult(CancelRequestOutcome.RequestNotFound);
+            if (_requests[index].Status is not (DesignRequestStatuses.Draft or DesignRequestStatuses.Open))
+                return Task.FromResult(CancelRequestOutcome.RequestNotOpen);
+            _requests[index] = _requests[index] with
+            {
+                Status = DesignRequestStatuses.Cancelled, CancelledAt = Now(), CancelReason = reason, UpdatedAt = Now(),
+            };
+            return Task.FromResult(CancelRequestOutcome.Cancelled);
+        }
+    }
+
+    internal RespondRequestOutcome Decline(long requestId, long bakeryId, string reason)
+    {
+        lock (_gate)
+        {
+            var row = _sent.FirstOrDefault(s => s.RequestId == requestId && s.BakeryId == bakeryId);
+            if (row is null) return RespondRequestOutcome.RequestNotFound;
+            if (row.Status == RequestBakeryStatuses.Declined) return RespondRequestOutcome.AlreadyDeclined;
+            if (StatusOf(requestId) != DesignRequestStatuses.Open) return RespondRequestOutcome.RequestNotOpen;
+            if (row.Status == RequestBakeryStatuses.Quoted) return RespondRequestOutcome.QuoteMustBeWithdrawn;
+            SetSendStatus(requestId, bakeryId, RequestBakeryStatuses.Declined, reason);
+            return RespondRequestOutcome.Saved;
+        }
+    }
+
     public Task<IReadOnlyList<RequestBakeryDto>?> ListBakeriesAsync(long requestId, long customerId, CancellationToken cancellationToken)
     {
         ThrowIfFailing();
@@ -198,7 +244,7 @@ public sealed class InMemoryDesignRequestStore(TimeProvider time) : IDesignReque
     private static DesignRequestDto ToDto(Stored r) => new(
         r.Id, r.Status, r.Values.Title, r.Values.IdeaDescription, r.Values.BudgetMin, r.Values.BudgetMax, "VND",
         r.Values.SizeDescription, r.Values.Servings, r.Values.Flavor, r.Values.InscriptionText, r.Values.PickupAtUtc,
-        r.Values.InspiredByCakeId, r.CreatedAt, r.UpdatedAt, r.Values.HandoverNote);
+        r.Values.InspiredByCakeId, r.CreatedAt, r.UpdatedAt, r.Values.HandoverNote, r.CancelledAt, r.CancelReason);
 
     private void ThrowIfFailing()
     {

@@ -180,6 +180,7 @@ public class QuoteWriteApiTests
     [InlineData(QuoteWriteOutcome.InvalidTimes, 400, "QUOTE_INVALID_TIMES")]
     [InlineData(QuoteWriteOutcome.DesignAssetInvalid, 400, "DESIGN_ASSET_INVALID")]
     [InlineData(QuoteWriteOutcome.RequestNotOpen, 409, "REQUEST_NOT_OPEN")]
+    [InlineData(QuoteWriteOutcome.RequestOverdue, 409, "REQUEST_OVERDUE")]
     [InlineData(QuoteWriteOutcome.RequestDeclined, 409, "REQUEST_DECLINED_BY_BAKERY")]
     [InlineData(QuoteWriteOutcome.QuoteAlreadyExists, 409, "QUOTE_ALREADY_EXISTS")]
     [InlineData(QuoteWriteOutcome.QuoteAlreadyAccepted, 409, "QUOTE_ALREADY_ACCEPTED")]
