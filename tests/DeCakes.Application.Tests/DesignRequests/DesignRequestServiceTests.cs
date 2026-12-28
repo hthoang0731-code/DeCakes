@@ -118,7 +118,7 @@ public class DesignRequestServiceTests
             return Task.FromResult<DesignRequestDto?>(new DesignRequestDto(
                 requestId, DesignRequestStatuses.Draft, v.Title, v.IdeaDescription, v.BudgetMin, v.BudgetMax, "VND",
                 v.SizeDescription, v.Servings, v.Flavor, v.InscriptionText, v.PickupAtUtc, v.InspiredByCakeId,
-                DateTime.UtcNow, DateTime.UtcNow));
+                DateTime.UtcNow, DateTime.UtcNow, v.HandoverNote));
         }
 
         public Task<PagedResult<DesignRequestSummaryDto>> ListForCustomerAsync(long customerId, string? status, int page, int pageSize, CancellationToken cancellationToken)

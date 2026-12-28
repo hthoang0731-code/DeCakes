@@ -12,6 +12,7 @@ public static partial class DesignRequestValidator
     public const int SizeDescriptionMaxLength = 100;  // VARCHAR(100)
     public const int FlavorMaxLength = 200;           // VARCHAR(200)
     public const int InscriptionMaxLength = 200;      // VARCHAR(200)
+    public const int HandoverNoteMaxLength = 500;     // VARCHAR(500)
     public const int ServingsMax = ushort.MaxValue;   // SMALLINT UNSIGNED
     public static readonly decimal MoneyMax = 9_999_999_999.99m; // DECIMAL(12,2)
 
@@ -46,6 +47,16 @@ public static partial class DesignRequestValidator
         {
             errors["servings"] = [$"Số phần ăn phải từ 1 đến {ServingsMax}."];
         }
+        else if (size is null && input.Servings is null)
+        {
+            errors["sizeDescription"] = ["Nhập ít nhất một trong hai: kích thước hoặc số phần ăn."];
+        }
+
+        var handoverNote = Normalize(input.HandoverNote);
+        if (handoverNote is not null && (handoverNote.Length > HandoverNoteMaxLength || HasControl(handoverNote, allowNewLines: true)))
+        {
+            errors["handoverNote"] = [$"Ghi chú nhận/giao bánh tối đa {HandoverNoteMaxLength} ký tự, không chứa ký tự điều khiển ngoài xuống dòng và tab."];
+        }
 
         var pickupAt = ParsePickupAt(input.PickupAt, now, errors);
 
@@ -61,7 +72,7 @@ public static partial class DesignRequestValidator
 
         return (new DesignRequestValues(
             title!, idea!, input.BudgetMin, input.BudgetMax!.Value, size, input.Servings, flavor, inscription,
-            pickupAt!.Value, input.InspiredByCakeId), errors);
+            pickupAt!.Value, input.InspiredByCakeId, handoverNote), errors);
     }
 
     private static void ValidateMoney(decimal? value, string field, bool required, Dictionary<string, string[]> errors)

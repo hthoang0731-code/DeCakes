@@ -81,7 +81,7 @@ public sealed class InMemoryBakeryWorkspaceStore(InMemoryDesignRequestStore requ
         var q = row.Request;
         return Task.FromResult<BakeryInboxRequestDto?>(new BakeryInboxRequestDto(
             q.Id, q.Status, q.Title, q.IdeaDescription, q.BudgetMin, q.BudgetMax, q.Currency, q.SizeDescription, q.Servings, q.Flavor,
-            q.InscriptionText, q.PickupAt, q.InspiredByCakeId, row.Status, row.DeclineReason, row.SentAt, row.RespondedAt));
+            q.InscriptionText, q.PickupAt, q.InspiredByCakeId, row.Status, row.DeclineReason, row.SentAt, row.RespondedAt, q.HandoverNote));
     }
 
     private void ThrowIfFailing()

@@ -47,6 +47,7 @@ public class AccountSecurityApiTests
         title = "Bánh sinh nhật",
         ideaDescription = "Bánh hai tầng.",
         budgetMax = 1_000_000m,
+        servings = 10,
         pickupAt = "2026-10-20T09:30:00+07:00",
     };
 

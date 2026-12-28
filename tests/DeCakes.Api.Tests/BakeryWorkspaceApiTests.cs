@@ -245,7 +245,7 @@ public class BakeryWorkspaceApiTests
             var item = (await JsonAsync(listResponse)).GetProperty("items")[0];
 
             Assert.Equal(
-                ["budgetMax", "budgetMin", "currency", "declineReason", "flavor", "ideaDescription", "inscriptionText", "inspiredByCakeId",
+                ["budgetMax", "budgetMin", "currency", "declineReason", "flavor", "handoverNote", "ideaDescription", "inscriptionText", "inspiredByCakeId",
                  "pickupAt", "requestId", "requestStatus", "respondedAt", "sentAt", "servings", "sizeDescription", "status", "title"],
                 detail.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
             Assert.Equal(

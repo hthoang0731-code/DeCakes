@@ -23,6 +23,7 @@ public class DesignRequestsApiTests
         servings = 12,
         flavor = "Vani",
         inscriptionText = "Mừng sinh nhật",
+        handoverNote = "Quận 3, TP. HCM",
         pickupAt,
     };
 
@@ -107,7 +108,7 @@ public class DesignRequestsApiTests
 
         var response = await s.PostAsync(Base, new
         {
-            title = "Bánh", ideaDescription = "Ý tưởng", budgetMax = 300_000m, pickupAt = "2026-10-20T09:30:00.250+07:00",
+            title = "Bánh", ideaDescription = "Ý tưởng", budgetMax = 300_000m, servings = 6, pickupAt = "2026-10-20T09:30:00.250+07:00",
             // Các trường không thuộc hợp đồng bị bỏ qua: không đổi được chủ sở hữu, trạng thái hay tiền tệ.
             customerId = 999, status = "open", currency = "USD", isDemo = 1,
         });
@@ -120,6 +121,7 @@ public class DesignRequestsApiTests
         Assert.Equal("VND", body.GetProperty("currency").GetString());
         Assert.Equal("2026-10-20T02:30:00.25Z", body.GetProperty("pickupAt").GetString());
         Assert.Equal(JsonValueKind.Null, body.GetProperty("budgetMin").ValueKind);
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("handoverNote").ValueKind);
         Assert.Equal(s.UserId, s.App.DesignRequests.CustomerOf(id));
     }
 
@@ -152,10 +154,10 @@ public class DesignRequestsApiTests
         using var s = await LoginAsync();
         s.App.DesignRequests.AvailableCakes.Add(42);
 
-        var rejected = await s.PostAsync(Base, new { title = "A", ideaDescription = "B", budgetMax = 1m, pickupAt = "2026-10-20T09:30:00Z", inspiredByCakeId = 41 });
+        var rejected = await s.PostAsync(Base, new { title = "A", ideaDescription = "B", budgetMax = 1m, servings = 1, pickupAt = "2026-10-20T09:30:00Z", inspiredByCakeId = 41 });
         Assert.True((await JsonAsync(rejected)).GetProperty("errors").TryGetProperty("inspiredByCakeId", out _));
 
-        var accepted = await s.PostAsync(Base, new { title = "A", ideaDescription = "B", budgetMax = 1m, pickupAt = "2026-10-20T09:30:00Z", inspiredByCakeId = 42 });
+        var accepted = await s.PostAsync(Base, new { title = "A", ideaDescription = "B", budgetMax = 1m, servings = 1, pickupAt = "2026-10-20T09:30:00Z", inspiredByCakeId = 42 });
         Assert.Equal(42, (await JsonAsync(accepted)).GetProperty("inspiredByCakeId").GetInt64());
     }
 
@@ -221,6 +223,7 @@ public class DesignRequestsApiTests
         var updated = await s.PutAsync($"{Base}/{id}", Body("Tiêu đề mới"));
         Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
         Assert.Equal("Tiêu đề mới", (await JsonAsync(updated)).GetProperty("title").GetString());
+        Assert.Equal("Quận 3, TP. HCM", (await JsonAsync(updated)).GetProperty("handoverNote").GetString());
         Assert.Equal(HttpStatusCode.OK, (await s.PutAsync($"{Base}/{id}", Body("Tiêu đề mới"))).StatusCode);
 
         Assert.Equal(HttpStatusCode.Created, (await s.PostAsync($"{Base}/{id}/bakeries/9", null)).StatusCode);
@@ -290,6 +293,11 @@ public class DesignRequestsApiTests
     [InlineData(SendToBakeryOutcome.BakeryNotActive, HttpStatusCode.Conflict, "BAKERY_NOT_ACTIVE")]
     [InlineData(SendToBakeryOutcome.AccountNotAllowed, HttpStatusCode.Forbidden, "ACCOUNT_NOT_ALLOWED")]
     [InlineData(SendToBakeryOutcome.BakerySubscriptionInactive, HttpStatusCode.Conflict, "BAKERY_SUBSCRIPTION_INACTIVE")]
+    [InlineData(SendToBakeryOutcome.SizeRequired, HttpStatusCode.Conflict, "REQUEST_SIZE_REQUIRED")]
+    [InlineData(SendToBakeryOutcome.PickupTooSoon, HttpStatusCode.Conflict, "REQUEST_PICKUP_TOO_SOON")]
+    [InlineData(SendToBakeryOutcome.PickupTooFar, HttpStatusCode.Conflict, "REQUEST_PICKUP_TOO_FAR")]
+    [InlineData(SendToBakeryOutcome.BakeryLimit, HttpStatusCode.Conflict, "REQUEST_BAKERY_LIMIT")]
+    [InlineData(SendToBakeryOutcome.OpenRequestLimit, HttpStatusCode.Conflict, "CUSTOMER_OPEN_REQUEST_LIMIT")]
     public async Task Every_send_outcome_maps_to_http(SendToBakeryOutcome outcome, HttpStatusCode status, string code)
     {
         using var s = await LoginAsync();

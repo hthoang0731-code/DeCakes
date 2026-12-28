@@ -50,4 +50,9 @@ public enum SendToBakeryOutcome
     BakeryNotActive,     // BAKERY_NOT_ACTIVE
     AccountNotAllowed,   // USER_NOT_FOUND, USER_NOT_ACTIVE, USER_NOT_CUSTOMER
     BakerySubscriptionInactive, // BAKERY_SUBSCRIPTION_INACTIVE (migrations/V005)
+    SizeRequired,        // REQUEST_SIZE_REQUIRED (V007; nháp cũ thiếu cả kích thước và số phần)
+    PickupTooSoon,       // REQUEST_PICKUP_TOO_SOON (V007, dưới 24 giờ)
+    PickupTooFar,        // REQUEST_PICKUP_TOO_FAR (V007, quá 12 tháng)
+    BakeryLimit,         // REQUEST_BAKERY_LIMIT (V007, 10 tiệm mỗi yêu cầu)
+    OpenRequestLimit,    // CUSTOMER_OPEN_REQUEST_LIMIT (V007, 5 yêu cầu đang mở mỗi khách)
 }

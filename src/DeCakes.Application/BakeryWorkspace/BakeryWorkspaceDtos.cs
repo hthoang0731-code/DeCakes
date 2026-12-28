@@ -40,4 +40,5 @@ public sealed record BakeryInboxRequestDto(
     string Status,
     string? DeclineReason,
     DateTime SentAt,
-    DateTime? RespondedAt);
+    DateTime? RespondedAt,
+    string? HandoverNote = null);

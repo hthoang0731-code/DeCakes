@@ -112,7 +112,24 @@ public class DesignRequestValidatorTests
     [InlineData(65_535)]
     public void Servings_is_optional_and_accepts_boundaries(int? servings)
     {
-        Assert.Empty(Errors(Valid() with { Servings = servings, SizeDescription = null }));
+        Assert.Empty(Errors(Valid() with { Servings = servings }));
+    }
+
+    [Fact]
+    public void Size_or_servings_is_required()
+    {
+        Assert.Equal(["sizeDescription"], Errors(Valid() with { SizeDescription = "  ", Servings = null }).Keys);
+        Assert.Empty(Errors(Valid() with { SizeDescription = "20 cm", Servings = null }));
+    }
+
+    [Fact]
+    public void Handover_note_is_optional_multiline_and_limited_to_500_characters()
+    {
+        Assert.Equal("Quận 3\ngần chợ", DesignRequestValidator.Validate(Valid() with { HandoverNote = " Quận 3\ngần chợ " }, Now).Values!.HandoverNote);
+        Assert.Null(DesignRequestValidator.Validate(Valid() with { HandoverNote = " " }, Now).Values!.HandoverNote);
+        Assert.Empty(Errors(Valid() with { HandoverNote = new string('q', 500) }));
+        Assert.Contains("handoverNote", Errors(Valid() with { HandoverNote = new string('q', 501) }).Keys);
+        Assert.Contains("handoverNote", Errors(Valid() with { HandoverNote = "Quận\u0007" }).Keys);
     }
 
     [Fact]

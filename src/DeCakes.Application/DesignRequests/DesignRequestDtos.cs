@@ -3,6 +3,7 @@ namespace DeCakes.Application.DesignRequests;
 /// <summary>
 /// Nội dung yêu cầu khi tạo hoặc sửa (PUT thay toàn bộ). Mọi trường nullable để kiểm tra tập trung ở service.
 /// PickupAt là chuỗi ISO 8601 bắt buộc có Z hoặc offset (ví dụ "2026-10-20T09:30:00+07:00").
+/// Cần ít nhất một trong hai SizeDescription, Servings. HandoverNote là ghi chú nhận/giao, chỉ nên ghi khu vực.
 /// </summary>
 public sealed record DesignRequestInput(
     string? Title,
@@ -14,7 +15,8 @@ public sealed record DesignRequestInput(
     string? Flavor,
     string? InscriptionText,
     string? PickupAt,
-    long? InspiredByCakeId);
+    long? InspiredByCakeId,
+    string? HandoverNote = null);
 
 public sealed record DesignRequestDto(
     long Id,
@@ -31,7 +33,8 @@ public sealed record DesignRequestDto(
     DateTime PickupAt,
     long? InspiredByCakeId,
     DateTime CreatedAt,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    string? HandoverNote = null);
 
 public sealed record DesignRequestSummaryDto(
     long Id,
@@ -66,4 +69,5 @@ public sealed record DesignRequestValues(
     string? Flavor,
     string? InscriptionText,
     DateTime PickupAtUtc,
-    long? InspiredByCakeId);
+    long? InspiredByCakeId,
+    string? HandoverNote = null);

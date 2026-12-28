@@ -192,6 +192,7 @@ Mục đích: yêu cầu đặt bánh của khách. Vòng đời `draft → open
 | `servings` | SMALLINT UNSIGNED | có | NULL | |
 | `flavor` | VARCHAR(200) | có | NULL | |
 | `inscription_text` | VARCHAR(200) | có | NULL | Chữ trên bánh (thêm ở v2) |
+| `handover_note` | VARCHAR(500) | có | NULL | Ghi chú nhận/giao, chỉ nên ghi khu vực (thêm ở V007, mới có ở local) |
 | `pickup_at` | DATETIME(3) | không | | UTC |
 | `status` | VARCHAR(20) | không | `'draft'` | |
 | `is_demo` | TINYINT(1) | không | 0 | |

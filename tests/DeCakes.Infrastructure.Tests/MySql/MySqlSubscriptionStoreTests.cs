@@ -60,8 +60,8 @@ public class MySqlSubscriptionStoreTests(MySqlTestDatabase database)
     private Task<long> DraftRequestAsync(long customer) =>
         database.AdminExecuteAsync(
             """
-            INSERT INTO design_requests (customer_id, title, idea_description, budget_max, pickup_at, status)
-            VALUES (@c, 'Bánh', 'Ý tưởng', 500000, UTC_TIMESTAMP(3) + INTERVAL 10 DAY, 'draft')
+            INSERT INTO design_requests (customer_id, title, idea_description, budget_max, servings, pickup_at, status)
+            VALUES (@c, 'Bánh', 'Ý tưởng', 500000, 10, UTC_TIMESTAMP(3) + INTERVAL 10 DAY, 'draft')
             """,
             ("@c", customer));
 

@@ -5,7 +5,7 @@ namespace DeCakes.Infrastructure.DesignRequests;
 /// <summary>
 /// Allowlist mã SIGNAL (SQLSTATE 45000, MESSAGE_TEXT) mà sp_send_request_to_bakery và các guard nó gọi
 /// (sp_guard_active_customer, sp_guard_bakery_active) có thể trả. Mã ngoài danh sách không được ánh xạ.
-/// Nguồn: database/install/02_procedures.sql và migrations/V005__subscription_payments.sql.
+/// Nguồn có hiệu lực: migrations/V007__request_send_rules.sql, V005 (sp_guard_bakery_entitled) và install/02 (guard khác).
 /// </summary>
 internal static class SendRequestProcedureErrors
 {
@@ -26,6 +26,12 @@ internal static class SendRequestProcedureErrors
         ["USER_NOT_CUSTOMER"] = SendToBakeryOutcome.AccountNotAllowed,
         // migrations/V005: sp_guard_bakery_entitled (tiệm không có kỳ sử dụng còn hạn).
         ["BAKERY_SUBSCRIPTION_INACTIVE"] = SendToBakeryOutcome.BakerySubscriptionInactive,
+        // migrations/V007
+        ["REQUEST_SIZE_REQUIRED"] = SendToBakeryOutcome.SizeRequired,
+        ["REQUEST_PICKUP_TOO_SOON"] = SendToBakeryOutcome.PickupTooSoon,
+        ["REQUEST_PICKUP_TOO_FAR"] = SendToBakeryOutcome.PickupTooFar,
+        ["REQUEST_BAKERY_LIMIT"] = SendToBakeryOutcome.BakeryLimit,
+        ["CUSTOMER_OPEN_REQUEST_LIMIT"] = SendToBakeryOutcome.OpenRequestLimit,
     };
 
     public static IReadOnlyCollection<string> KnownCodes => Map.Keys;

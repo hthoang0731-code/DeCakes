@@ -243,6 +243,7 @@ X-CSRF-TOKEN: <token>
   "servings": 12,
   "flavor": "Vani",
   "inscriptionText": "Mừng sinh nhật",
+  "handoverNote": "Quận 3, TP. HCM",
   "pickupAt": "2026-10-20T09:30:00+07:00",
   "inspiredByCakeId": null
 }
@@ -254,9 +255,23 @@ Kiểm tra dữ liệu (theo `design_requests` trong `01_schema.sql`):
 
 - `title` bắt buộc, tối đa 200 ký tự. `ideaDescription` bắt buộc, tối đa 65 535 byte UTF-8 (cột `TEXT`). `sizeDescription` ≤ 100, `flavor` ≤ 200, `inscriptionText` ≤ 200 ký tự, tùy chọn. Chuỗi được trim và chuẩn hóa NFC; trường một dòng không nhận ký tự điều khiển.
 - `budgetMax` > 0; `budgetMin` tùy chọn, ≥ 0 và ≤ `budgetMax`. Tối đa 9 999 999 999.99 và nhiều nhất 2 chữ số thập phân (`DECIMAL(12,2)`); giá trị không hợp lệ bị từ chối, không làm tròn.
-- `servings` tùy chọn, 1–65 535 (`SMALLINT UNSIGNED`). Kích thước và số phần đều không bắt buộc.
+- `servings` tùy chọn, 1–65 535 (`SMALLINT UNSIGNED`). Phải có ít nhất một trong hai: kích thước hoặc số phần ăn, kể cả khi lưu nháp.
+- `handoverNote` tùy chọn, tối đa 500 ký tự, cho phép xuống dòng: ghi chú nhận/giao, chỉ nên ghi khu vực vì mọi tiệm nhận yêu cầu đều đọc được.
 - `pickupAt` bắt buộc, ISO 8601 có `Z` hoặc offset, chính xác tối đa mili giây (`DATETIME(3)`), phải ở tương lai theo `TimeProvider`. Lưu và trả về theo UTC (`...Z`).
 - `inspiredByCakeId` tùy chọn; phải là mẫu bánh `published` của tiệm `active`.
+
+**Quy tắc gửi (cần [migration V007](database/migrations/V007__request_send_rules.sql), mới kiểm thử local, chưa áp dụng lên Aiven).** Procedure kiểm tra ở mỗi lần gửi, theo giờ database, và trả 409:
+
+| Mã | Khi nào |
+| --- | --- |
+| `REQUEST_SIZE_REQUIRED` | Nháp cũ thiếu cả kích thước và số phần ăn |
+| `REQUEST_PICKUP_IN_PAST` | Giờ nhận đã qua |
+| `REQUEST_PICKUP_TOO_SOON` | Giờ nhận cách lúc gửi dưới 24 giờ |
+| `REQUEST_PICKUP_TOO_FAR` | Giờ nhận quá 12 tháng kể từ lúc gửi |
+| `REQUEST_BAKERY_LIMIT` | Yêu cầu đã gửi 10 tiệm, tính cả tiệm đã từ chối |
+| `CUSTOMER_OPEN_REQUEST_LIMIT` | Khách đã có 5 yêu cầu `open` chưa quá giờ nhận; chỉ xét khi gửi lần đầu một nháp |
+
+Lưu nháp chỉ cần giờ nhận ở tương lai; mốc 24 giờ và 12 tháng kiểm tra lúc gửi.
 
 **Quy tắc sửa draft (quyết định ở tầng ứng dụng):** chỉ sửa được khi yêu cầu còn `draft`. Chú thích trong `01_schema.sql` cho phép sửa cả `draft`/`open`; ứng dụng chặt hơn để mọi tiệm báo giá trên cùng một nội dung. SQL nguồn không bị sửa. Kiểm tra `draft` và ghi nằm trong cùng một câu `UPDATE ... WHERE status = 'draft'`, nên không thể sửa sau khi lần gửi tiệm đồng thời đã chuyển yêu cầu sang `open`. Sửa với dữ liệu không đổi vẫn trả 200.
 

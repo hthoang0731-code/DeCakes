@@ -318,7 +318,7 @@ public class MySqlBakeryWorkspaceStoreTests(MySqlTestDatabase database)
         await MemberAsync(bakery, member);
         var cake = await database.AdminExecuteAsync(
             "INSERT INTO cakes (bakery_id, name, visibility) VALUES (@b, 'Mẫu', 'published')", ("@b", bakery));
-        var values = Values("Tối giản") with { BudgetMin = null, SizeDescription = null, Servings = 65_535, Flavor = null, InspiredByCakeId = cake };
+        var values = Values("Tối giản") with { BudgetMin = null, SizeDescription = null, Servings = 65_535, Flavor = null, InspiredByCakeId = cake, HandoverNote = "Quận 3" };
         var id = await Requests.CreateDraftAsync(customer, values, Ct);
         Assert.Equal(SendToBakeryOutcome.Sent, await Requests.SendToBakeryAsync(id, customer, bakery, Ct));
         var sent = Assert.Single((await Requests.ListBakeriesAsync(id, customer, Ct))!);
@@ -327,7 +327,7 @@ public class MySqlBakeryWorkspaceStoreTests(MySqlTestDatabase database)
 
         Assert.Equal(new BakeryInboxRequestDto(
             id, DesignRequestStatuses.Open, "Tối giản", values.IdeaDescription, null, values.BudgetMax, "VND", null, 65_535, null,
-            values.InscriptionText, values.PickupAtUtc, cake, RequestBakeryStatuses.Pending, null, sent.SentAt, null), detail);
+            values.InscriptionText, values.PickupAtUtc, cake, RequestBakeryStatuses.Pending, null, sent.SentAt, null, "Quận 3"), detail);
     }
 
     [MySqlFact]

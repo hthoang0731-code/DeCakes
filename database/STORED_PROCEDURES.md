@@ -94,6 +94,10 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 
 ## 6. `sp_send_request_to_bakery`
 
+> **Bản có hiệu lực (local): [V007](migrations/V007__request_send_rules.sql)**, chưa áp dụng lên Aiven. So với mô tả dưới đây và bản V005:
+> - Khóa `design_requests` → `users` (`FOR UPDATE`, chỉ khi yêu cầu còn `draft`) → các guard. `request_bakeries` được đọc không khóa sau khi đã giữ khóa yêu cầu; bản cũ khóa khoảng trống nên hai yêu cầu cạnh nhau gửi cùng lúc có thể deadlock.
+> - Thêm lỗi, theo thứ tự: `REQUEST_SIZE_REQUIRED` (sau `REQUEST_ALREADY_SENT`); sau guard gói và `REQUEST_PICKUP_IN_PAST` là `REQUEST_PICKUP_TOO_SOON` (< 24 giờ), `REQUEST_PICKUP_TOO_FAR` (> 12 tháng), `REQUEST_BAKERY_LIMIT` (đã có 10 dòng gửi), `CUSTOMER_OPEN_REQUEST_LIMIT` (yêu cầu `draft` và khách đã có 5 yêu cầu `open` với `pickup_at > v_now`).
+
 - **Vị trí**: P dòng 208-263.
 - **Chức năng**: khách gửi yêu cầu (`draft` hoặc `open`) cho một tiệm `active`; yêu cầu `draft` chuyển `open`.
 - **Tham số** (đều `IN`, theo thứ tự): `p_request_id BIGINT`, `p_customer_id BIGINT`, `p_bakery_id BIGINT`.

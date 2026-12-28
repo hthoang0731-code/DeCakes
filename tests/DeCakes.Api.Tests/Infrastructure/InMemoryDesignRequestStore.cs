@@ -157,10 +157,19 @@ public sealed class InMemoryDesignRequestStore(TimeProvider time) : IDesignReque
             var request = _requests[index];
             if (request.Status is not (DesignRequestStatuses.Draft or DesignRequestStatuses.Open)) return Task.FromResult(SendToBakeryOutcome.RequestNotOpen);
             if (_sent.Any(s => s.RequestId == requestId && s.BakeryId == bakeryId)) return Task.FromResult(SendToBakeryOutcome.AlreadySent);
+            if (request.Values.SizeDescription is null && request.Values.Servings is null) return Task.FromResult(SendToBakeryOutcome.SizeRequired);
             if (!_bakeries.TryGetValue(bakeryId, out var bakery)) return Task.FromResult(SendToBakeryOutcome.BakeryNotFound);
             if (bakery.ProfileStatus != "active") return Task.FromResult(SendToBakeryOutcome.BakeryNotActive);
             var now = Now();
             if (request.Values.PickupAtUtc <= now) return Task.FromResult(SendToBakeryOutcome.PickupInPast);
+            if (request.Values.PickupAtUtc < now.AddHours(24)) return Task.FromResult(SendToBakeryOutcome.PickupTooSoon);
+            if (request.Values.PickupAtUtc > now.AddMonths(12)) return Task.FromResult(SendToBakeryOutcome.PickupTooFar);
+            if (_sent.Count(s => s.RequestId == requestId) >= 10) return Task.FromResult(SendToBakeryOutcome.BakeryLimit);
+            if (request.Status == DesignRequestStatuses.Draft
+                && _requests.Count(r => r.CustomerId == customerId && r.Status == DesignRequestStatuses.Open && r.Values.PickupAtUtc > now) >= 5)
+            {
+                return Task.FromResult(SendToBakeryOutcome.OpenRequestLimit);
+            }
 
             _sent.Add(new SentRow(_nextSentId++, requestId, bakeryId, RequestBakeryStatuses.Pending, null, now, null));
             if (request.Status == DesignRequestStatuses.Draft)
@@ -189,7 +198,7 @@ public sealed class InMemoryDesignRequestStore(TimeProvider time) : IDesignReque
     private static DesignRequestDto ToDto(Stored r) => new(
         r.Id, r.Status, r.Values.Title, r.Values.IdeaDescription, r.Values.BudgetMin, r.Values.BudgetMax, "VND",
         r.Values.SizeDescription, r.Values.Servings, r.Values.Flavor, r.Values.InscriptionText, r.Values.PickupAtUtc,
-        r.Values.InspiredByCakeId, r.CreatedAt, r.UpdatedAt);
+        r.Values.InspiredByCakeId, r.CreatedAt, r.UpdatedAt, r.Values.HandoverNote);
 
     private void ThrowIfFailing()
     {

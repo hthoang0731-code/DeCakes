@@ -119,7 +119,7 @@ public sealed class MySqlBakeryWorkspaceStore(IMySqlConnectionFactory connection
         await using var command = new MySqlCommand(
             $"""
              SELECT dr.id, dr.status AS request_status, dr.title, dr.idea_description, dr.budget_min, dr.budget_max,
-                    dr.currency, dr.size_description, dr.servings, dr.flavor, dr.inscription_text, dr.pickup_at,
+                    dr.currency, dr.size_description, dr.servings, dr.flavor, dr.inscription_text, dr.handover_note, dr.pickup_at,
                     dr.inspired_by_cake_id, rb.status AS send_status, rb.decline_reason, rb.sent_at, rb.responded_at
                FROM request_bakeries rb
                JOIN design_requests dr ON dr.id = rb.design_request_id
@@ -153,7 +153,8 @@ public sealed class MySqlBakeryWorkspaceStore(IMySqlConnectionFactory connection
             reader.GetString("send_status"),
             NullableString(reader, "decline_reason"),
             reader.GetDateTime("sent_at"),
-            reader.IsDBNull(reader.GetOrdinal("responded_at")) ? null : reader.GetDateTime("responded_at"));
+            reader.IsDBNull(reader.GetOrdinal("responded_at")) ? null : reader.GetDateTime("responded_at"),
+            NullableString(reader, "handover_note"));
     }
 
     private static async Task<bool> IsActiveMemberAsync(

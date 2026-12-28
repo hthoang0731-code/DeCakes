@@ -91,20 +91,36 @@ public class ScriptAndErrorMappingTests
     [Fact]
     public void Allowlist_covers_every_signal_of_send_procedure_and_its_guards()
     {
-        // Phiên bản có hiệu lực sau migration đề xuất V005: sp_send_request_to_bakery được tạo lại và gọi thêm
-        // sp_guard_bakery_entitled; hai guard còn lại giữ nguyên trong install/02.
+        // Bản có hiệu lực: V007 tạo lại sp_send_request_to_bakery; sp_guard_bakery_entitled ở V005, hai guard còn lại ở install/02.
         var install = File.ReadAllText(Path.Combine(RepoRoot(), "database", "install", "02_procedures.sql"));
         var v005 = File.ReadAllText(Path.Combine(RepoRoot(), "database", "migrations", "V005__subscription_payments.sql"));
-        Assert.Contains("CALL sp_guard_bakery_entitled(p_bakery_id, v_now);", Block(v005, "sp_send_request_to_bakery"));
-        var codes = new[] { (install, "sp_guard_active_customer"), (install, "sp_guard_bakery_active"), (v005, "sp_send_request_to_bakery"), (v005, "sp_guard_bakery_entitled") }
+        var v007 = File.ReadAllText(Path.Combine(RepoRoot(), SchemaScript.RequestSendRulesMigrationFile));
+        Assert.Contains("CALL sp_guard_bakery_entitled(p_bakery_id, v_now);", Block(v007, "sp_send_request_to_bakery"));
+        var codes = new[] { (install, "sp_guard_active_customer"), (install, "sp_guard_bakery_active"), (v007, "sp_send_request_to_bakery"), (v005, "sp_guard_bakery_entitled") }
             .SelectMany(x => Regex.Matches(Block(x.Item1, x.Item2), @"MESSAGE_TEXT = '([A-Z_]+)'").Select(m => m.Groups[1].Value))
             .ToHashSet();
 
         Assert.Equal(codes.Order(), SendRequestProcedureErrors.KnownCodes.Order());
     }
 
+    [Fact]
+    public void Request_send_rules_migration_is_loadable_needs_no_grants_and_records_version_seven_last()
+    {
+        var statements = SqlScriptSplitter.Split(SchemaScript.LoadSanitized(SchemaScript.RequestSendRulesMigrationFile)).Select(CodeOf).ToList();
+
+        Assert.Equal("CALL tmp_v007_precheck()", statements.Single(s => s.StartsWith("CALL ", StringComparison.Ordinal)));
+        Assert.Equal(["sp_send_request_to_bakery"], statements
+            .Where(s => s.StartsWith("CREATE PROCEDURE sp_", StringComparison.Ordinal))
+            .Select(s => s["CREATE PROCEDURE ".Length..s.IndexOf('(')]));
+        Assert.Single(statements, s => s.StartsWith("ALTER TABLE design_requests", StringComparison.Ordinal));
+        Assert.StartsWith("INSERT INTO schema_migrations (version, description)\nVALUES (7,", statements[^1].ReplaceLineEndings("\n"));
+        Assert.DoesNotContain(SchemaScript.GrantFiles, f => f.Contains("V007", StringComparison.Ordinal));
+        Assert.False(File.Exists(Path.Combine(RepoRoot(), SchemaScript.RequestSendRulesMigrationFile.Replace(".sql", ".grants.sql", StringComparison.Ordinal))));
+    }
+
     [Theory]
     [InlineData("45000", "REQUEST_ALREADY_SENT", SendToBakeryOutcome.AlreadySent)]
+    [InlineData("45000", "CUSTOMER_OPEN_REQUEST_LIMIT", SendToBakeryOutcome.OpenRequestLimit)]
     [InlineData("45000", "NOT_REQUEST_OWNER", SendToBakeryOutcome.RequestNotFound)]
     [InlineData("45000", "BAKERY_NOT_ACTIVE", SendToBakeryOutcome.BakeryNotActive)]
     public void Known_codes_map(string sqlState, string message, SendToBakeryOutcome expected)

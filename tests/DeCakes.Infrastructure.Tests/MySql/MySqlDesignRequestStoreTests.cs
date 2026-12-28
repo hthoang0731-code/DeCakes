@@ -65,7 +65,7 @@ public class MySqlDesignRequestStoreTests(MySqlTestDatabase database)
         var future = FutureUtc();
         var pickup = future.AddMilliseconds(123 - future.Millisecond); // phần mili giây khác 0 phải được giữ nguyên
         var idea = new string('ữ', 21_845); // 65 535 byte UTF-8: đúng giới hạn TEXT
-        var values = new DesignRequestValues("Tiêu đề", idea, null, 9_999_999_999.99m, null, 65_535, null, null, pickup, null);
+        var values = new DesignRequestValues("Tiêu đề", idea, null, 9_999_999_999.99m, null, 65_535, null, null, pickup, null, "Quận 3\ngần chợ 🎂");
 
         var id = await Store.CreateDraftAsync(customer, values, Ct);
         var dto = await Store.FindForCustomerAsync(id, customer, Ct);
@@ -77,6 +77,7 @@ public class MySqlDesignRequestStoreTests(MySqlTestDatabase database)
         Assert.Null(dto.BudgetMin);
         Assert.Equal(65_535, dto.Servings);
         Assert.Equal(idea, dto.IdeaDescription);
+        Assert.Equal(values.HandoverNote, dto.HandoverNote);
         Assert.Equal(pickup, dto.PickupAt);
         Assert.Equal(DateTimeKind.Utc, dto.PickupAt.Kind);
         Assert.Equal(DateTimeKind.Utc, dto.CreatedAt.Kind);
@@ -103,7 +104,7 @@ public class MySqlDesignRequestStoreTests(MySqlTestDatabase database)
     {
         var customer = await CustomerAsync();
         var id = await Store.CreateDraftAsync(customer, Values(), Ct);
-        var changed = Values("Đổi tiêu đề") with { BudgetMin = null, Servings = null, Flavor = null };
+        var changed = Values("Đổi tiêu đề") with { BudgetMin = null, Servings = null, Flavor = null, HandoverNote = "Quận 1" };
 
         Assert.Equal(UpdateDraftOutcome.Updated, await Store.UpdateDraftAsync(id, customer, changed, Ct));
         Assert.Equal(UpdateDraftOutcome.Updated, await Store.UpdateDraftAsync(id, customer, changed, Ct));
@@ -113,6 +114,7 @@ public class MySqlDesignRequestStoreTests(MySqlTestDatabase database)
         Assert.Null(dto.BudgetMin);
         Assert.Null(dto.Servings);
         Assert.Null(dto.Flavor);
+        Assert.Equal("Quận 1", dto.HandoverNote);
         Assert.Equal(DesignRequestStatuses.Draft, dto.Status);
     }
 
@@ -239,6 +241,129 @@ public class MySqlDesignRequestStoreTests(MySqlTestDatabase database)
         Assert.Equal(0, await RequestBakeryRowsAsync(past) + await RequestBakeryRowsAsync(cancelled) + await RequestBakeryRowsAsync(request));
     }
 
+    // ---------- Quy tắc gửi (V007) ----------
+
+    // Đặt giờ nhận theo giờ database để không phụ thuộc lệch đồng hồ giữa máy test và MySQL.
+    private Task SetPickupAsync(long requestId, string interval) =>
+        database.AdminExecuteAsync($"UPDATE design_requests SET pickup_at = UTC_TIMESTAMP(3) + INTERVAL {interval} WHERE id = @id", ("@id", requestId));
+
+    private async Task<long> OpenRequestAsync(long customer, long bakery)
+    {
+        var id = await Store.CreateDraftAsync(customer, Values(), Ct);
+        Assert.Equal(SendToBakeryOutcome.Sent, await Store.SendToBakeryAsync(id, customer, bakery, Ct));
+        return id;
+    }
+
+    [MySqlFact]
+    public async Task Send_requires_pickup_between_24_hours_and_12_months_for_first_and_later_bakeries()
+    {
+        var customer = await CustomerAsync();
+        var bakery = await BakeryAsync();
+        var id = await Store.CreateDraftAsync(customer, Values(), Ct);
+
+        await SetPickupAsync(id, "86399 SECOND");
+        Assert.Equal(SendToBakeryOutcome.PickupTooSoon, await Store.SendToBakeryAsync(id, customer, bakery, Ct));
+        await database.AdminExecuteAsync(
+            "UPDATE design_requests SET pickup_at = UTC_TIMESTAMP(3) + INTERVAL 12 MONTH + INTERVAL 30 SECOND WHERE id = @id", ("@id", id));
+        Assert.Equal(SendToBakeryOutcome.PickupTooFar, await Store.SendToBakeryAsync(id, customer, bakery, Ct));
+        Assert.Equal(DesignRequestStatuses.Draft, await StatusOfAsync(id));
+
+        await SetPickupAsync(id, "12 MONTH"); // lúc gửi đã trôi qua một chút nên còn trong 12 tháng
+        Assert.Equal(SendToBakeryOutcome.Sent, await Store.SendToBakeryAsync(id, customer, bakery, Ct));
+        await SetPickupAsync(id, "86430 SECOND");
+        Assert.Equal(SendToBakeryOutcome.Sent, await Store.SendToBakeryAsync(id, customer, await BakeryAsync(), Ct));
+        await SetPickupAsync(id, "23 HOUR"); // gửi thêm tiệm cũng phải đủ 24 giờ
+        Assert.Equal(SendToBakeryOutcome.PickupTooSoon, await Store.SendToBakeryAsync(id, customer, await BakeryAsync(), Ct));
+        Assert.Equal(2, await RequestBakeryRowsAsync(id));
+    }
+
+    [MySqlFact]
+    public async Task Send_requires_size_or_servings_even_for_old_drafts()
+    {
+        var customer = await CustomerAsync();
+        var bakery = await BakeryAsync();
+        var id = await Store.CreateDraftAsync(customer, Values() with { SizeDescription = null, Servings = null }, Ct);
+
+        Assert.Equal(SendToBakeryOutcome.SizeRequired, await Store.SendToBakeryAsync(id, customer, bakery, Ct));
+        await Store.UpdateDraftAsync(id, customer, Values() with { SizeDescription = null, Servings = 1 }, Ct);
+        Assert.Equal(SendToBakeryOutcome.Sent, await Store.SendToBakeryAsync(id, customer, bakery, Ct));
+    }
+
+    [MySqlFact]
+    public async Task Eleventh_bakery_is_rejected_even_when_one_of_ten_declined()
+    {
+        var customer = await CustomerAsync();
+        var first = await BakeryAsync();
+        var id = await OpenRequestAsync(customer, first);
+        for (var i = 0; i < 8; i++) Assert.Equal(SendToBakeryOutcome.Sent, await Store.SendToBakeryAsync(id, customer, await BakeryAsync(), Ct));
+        await database.AdminExecuteAsync(
+            "UPDATE request_bakeries SET status = 'declined', decline_reason = 'Hết chỗ', responded_at = UTC_TIMESTAMP(3) WHERE design_request_id = @r AND bakery_id = @b",
+            ("@r", id), ("@b", first));
+
+        // Hai lần gửi đồng thời ở mốc 9 tiệm: đúng một lần được nhận.
+        var last = new[] { await BakeryAsync(), await BakeryAsync() };
+        var outcomes = await Task.WhenAll(last.Select(b => Task.Run(() => Store.SendToBakeryAsync(id, customer, b, Ct))));
+
+        Assert.Equal([SendToBakeryOutcome.Sent, SendToBakeryOutcome.BakeryLimit], outcomes.Order());
+        Assert.Equal(10, await RequestBakeryRowsAsync(id));
+    }
+
+    [MySqlFact]
+    public async Task Sixth_open_request_is_rejected_until_one_closes_or_passes_pickup()
+    {
+        var customer = await CustomerAsync();
+        var bakery = await BakeryAsync();
+        var open = new List<long>();
+        for (var i = 0; i < 5; i++) open.Add(await OpenRequestAsync(customer, bakery));
+        var sixth = await Store.CreateDraftAsync(customer, Values(), Ct);
+
+        Assert.Equal(SendToBakeryOutcome.OpenRequestLimit, await Store.SendToBakeryAsync(sixth, customer, bakery, Ct));
+        Assert.Equal(DesignRequestStatuses.Draft, await StatusOfAsync(sixth));
+        Assert.Equal(SendToBakeryOutcome.Sent, await Store.SendToBakeryAsync(open[0], customer, await BakeryAsync(), Ct)); // gửi thêm tiệm không mở yêu cầu mới
+
+        await database.AdminExecuteAsync(
+            "UPDATE design_requests SET created_at = UTC_TIMESTAMP(3) - INTERVAL 3 DAY, pickup_at = UTC_TIMESTAMP(3) - INTERVAL 1 SECOND WHERE id = @id", ("@id", open[0]));
+        Assert.Equal(SendToBakeryOutcome.Sent, await Store.SendToBakeryAsync(sixth, customer, bakery, Ct));
+
+        var seventh = await Store.CreateDraftAsync(customer, Values(), Ct);
+        Assert.Equal(SendToBakeryOutcome.OpenRequestLimit, await Store.SendToBakeryAsync(seventh, customer, bakery, Ct));
+        await database.AdminExecuteAsync("UPDATE design_requests SET status = 'cancelled' WHERE id = @id", ("@id", open[1]));
+        Assert.Equal(SendToBakeryOutcome.Sent, await Store.SendToBakeryAsync(seventh, customer, bakery, Ct));
+    }
+
+    [MySqlFact]
+    public async Task Concurrent_first_sends_never_exceed_five_open_requests_or_deadlock()
+    {
+        var customer = await CustomerAsync();
+        var bakery = await BakeryAsync();
+        var ids = new List<long>();
+        for (var i = 0; i < 8; i++) ids.Add(await Store.CreateDraftAsync(customer, Values(), Ct));
+
+        // Các yêu cầu nằm cạnh nhau: bản cũ giữ khóa khoảng trống trên request_bakeries nên sẽ deadlock (1213).
+        var outcomes = await Task.WhenAll(ids.Select(id => Task.Run(() => Store.SendToBakeryAsync(id, customer, bakery, Ct))));
+
+        Assert.Equal(5, outcomes.Count(o => o == SendToBakeryOutcome.Sent));
+        Assert.Equal(3, outcomes.Count(o => o == SendToBakeryOutcome.OpenRequestLimit));
+        Assert.Equal(5L, Convert.ToInt64(await database.AdminScalarAsync(
+            "SELECT COUNT(*) FROM design_requests WHERE customer_id = @c AND status = 'open'", ("@c", customer))));
+    }
+
+    [MySqlFact]
+    public async Task Concurrent_first_sends_of_different_customers_do_not_deadlock()
+    {
+        var bakery = await BakeryAsync();
+        var requests = new List<(long Id, long Customer)>();
+        for (var i = 0; i < 12; i++)
+        {
+            var customer = await CustomerAsync();
+            requests.Add((await Store.CreateDraftAsync(customer, Values(), Ct), customer));
+        }
+
+        var outcomes = await Task.WhenAll(requests.Select(r => Task.Run(() => Store.SendToBakeryAsync(r.Id, r.Customer, bakery, Ct))));
+
+        Assert.All(outcomes, o => Assert.Equal(SendToBakeryOutcome.Sent, o));
+    }
+
     [MySqlFact]
     public async Task Signal_from_procedure_has_sqlstate_45000_number_1644_and_exact_code()
     {
@@ -313,12 +438,12 @@ public class MySqlDesignRequestStoreTests(MySqlTestDatabase database)
     [MySqlFact]
     public async Task Concurrent_update_and_send_never_edit_after_open()
     {
-        var customer = await CustomerAsync();
         var bakery = await BakeryAsync();
         var outcomes = new List<UpdateDraftOutcome>();
 
         for (var i = 0; i < 15; i++)
         {
+            var customer = await CustomerAsync(); // mỗi khách mở tối đa 5 yêu cầu
             var id = await Store.CreateDraftAsync(customer, Values("Gốc"), Ct);
             var update = Task.Run(() => Store.UpdateDraftAsync(id, customer, Values("Đã sửa"), Ct));
             var send = Task.Run(() => Store.SendToBakeryAsync(id, customer, bakery, Ct));

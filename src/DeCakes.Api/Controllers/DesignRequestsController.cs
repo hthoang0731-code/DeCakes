@@ -90,6 +90,17 @@ public class DesignRequestsController(IDesignRequestService service) : Controlle
             // Tiệm hết thời hạn gói: không nhận yêu cầu mới (không phải lỗi của khách, không lộ chi tiết thanh toán).
             SendToBakeryOutcome.BakerySubscriptionInactive => Coded(StatusCodes.Status409Conflict, "BAKERY_SUBSCRIPTION_INACTIVE",
                 "Tiệm hiện không nhận yêu cầu mới."),
+            SendToBakeryOutcome.SizeRequired => Coded(StatusCodes.Status409Conflict, "REQUEST_SIZE_REQUIRED",
+                "Yêu cầu cần có kích thước hoặc số phần ăn trước khi gửi."),
+            // Procedure so với giờ database tại lúc gửi, kể cả khi gửi thêm tiệm cho yêu cầu đang mở.
+            SendToBakeryOutcome.PickupTooSoon => Coded(StatusCodes.Status409Conflict, "REQUEST_PICKUP_TOO_SOON",
+                "Giờ nhận bánh phải cách lúc gửi ít nhất 24 giờ."),
+            SendToBakeryOutcome.PickupTooFar => Coded(StatusCodes.Status409Conflict, "REQUEST_PICKUP_TOO_FAR",
+                "Giờ nhận bánh không được quá 12 tháng kể từ lúc gửi."),
+            SendToBakeryOutcome.BakeryLimit => Coded(StatusCodes.Status409Conflict, "REQUEST_BAKERY_LIMIT",
+                "Mỗi yêu cầu gửi được tối đa 10 tiệm."),
+            SendToBakeryOutcome.OpenRequestLimit => Coded(StatusCodes.Status409Conflict, "CUSTOMER_OPEN_REQUEST_LIMIT",
+                "Bạn đang có 5 yêu cầu mở; hủy hoặc hoàn tất bớt trước khi gửi yêu cầu mới."),
             var other => throw new InvalidOperationException($"Kết quả gửi tiệm không xác định: {other}"),
         };
     }

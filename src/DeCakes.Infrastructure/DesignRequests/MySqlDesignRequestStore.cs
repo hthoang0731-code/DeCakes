@@ -9,7 +9,7 @@ public sealed class MySqlDesignRequestStore(IMySqlConnectionFactory connectionFa
 {
     private const string DetailColumns =
         "id, status, title, idea_description, budget_min, budget_max, currency, size_description, servings, flavor, " +
-        "inscription_text, pickup_at, inspired_by_cake_id, created_at, updated_at";
+        "inscription_text, handover_note, pickup_at, inspired_by_cake_id, created_at, updated_at";
 
     private const string SummaryColumns = "id, status, title, budget_min, budget_max, currency, pickup_at, created_at, updated_at";
 
@@ -21,10 +21,10 @@ public sealed class MySqlDesignRequestStore(IMySqlConnectionFactory connectionFa
             """
             INSERT INTO design_requests
               (customer_id, inspired_by_cake_id, title, idea_description, budget_min, budget_max, currency,
-               size_description, servings, flavor, inscription_text, pickup_at, status, is_demo)
+               size_description, servings, flavor, inscription_text, handover_note, pickup_at, status, is_demo)
             VALUES
               (@customerId, @cakeId, @title, @idea, @budgetMin, @budgetMax, 'VND',
-               @size, @servings, @flavor, @inscription, @pickupAt, 'draft', 0)
+               @size, @servings, @flavor, @inscription, @handoverNote, @pickupAt, 'draft', 0)
             """,
             connection);
         command.Parameters.Add("@customerId", MySqlDbType.Int64).Value = customerId;
@@ -63,7 +63,8 @@ public sealed class MySqlDesignRequestStore(IMySqlConnectionFactory connectionFa
             reader.GetDateTime("pickup_at"),
             reader.IsDBNull(reader.GetOrdinal("inspired_by_cake_id")) ? null : reader.GetInt64("inspired_by_cake_id"),
             reader.GetDateTime("created_at"),
-            reader.GetDateTime("updated_at"));
+            reader.GetDateTime("updated_at"),
+            NullableString(reader, "handover_note"));
     }
 
     public async Task<PagedResult<DesignRequestSummaryDto>> ListForCustomerAsync(
@@ -124,7 +125,7 @@ public sealed class MySqlDesignRequestStore(IMySqlConnectionFactory connectionFa
                             SET inspired_by_cake_id = @cakeId, title = @title, idea_description = @idea,
                                 budget_min = @budgetMin, budget_max = @budgetMax, size_description = @size,
                                 servings = @servings, flavor = @flavor, inscription_text = @inscription,
-                                pickup_at = @pickupAt, updated_at = UTC_TIMESTAMP(3)
+                                handover_note = @handoverNote, pickup_at = @pickupAt, updated_at = UTC_TIMESTAMP(3)
                           WHERE id = @id AND customer_id = @customerId AND status = 'draft'
                          """,
                          connection))
@@ -243,6 +244,7 @@ public sealed class MySqlDesignRequestStore(IMySqlConnectionFactory connectionFa
         command.Parameters.Add("@servings", MySqlDbType.UInt16).Value = values.Servings is { } s ? (ushort)s : DBNull.Value;
         command.Parameters.Add("@flavor", MySqlDbType.VarChar).Value = (object?)values.Flavor ?? DBNull.Value;
         command.Parameters.Add("@inscription", MySqlDbType.VarChar).Value = (object?)values.InscriptionText ?? DBNull.Value;
+        command.Parameters.Add("@handoverNote", MySqlDbType.VarChar).Value = (object?)values.HandoverNote ?? DBNull.Value;
         command.Parameters.Add("@pickupAt", MySqlDbType.DateTime).Value = values.PickupAtUtc;
     }
 
