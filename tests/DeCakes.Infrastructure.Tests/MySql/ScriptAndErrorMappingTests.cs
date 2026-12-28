@@ -194,6 +194,34 @@ public class ScriptAndErrorMappingTests
         Assert.False(File.Exists(Path.Combine(RepoRoot(), SchemaScript.QuoteRulesMigrationFile.Replace(".sql", ".grants.sql", StringComparison.Ordinal))));
     }
 
+    [Fact]
+    public void Order_contact_migration_only_adds_the_contact_to_accept_and_records_version_ten_last()
+    {
+        var statements = SqlScriptSplitter.Split(SchemaScript.LoadSanitized(SchemaScript.OrderContactMigrationFile)).Select(CodeOf).ToList();
+
+        Assert.Equal("CALL tmp_v010_precheck()", statements.Single(s => s.StartsWith("CALL ", StringComparison.Ordinal)));
+        Assert.Equal(["sp_accept_quote"], statements
+            .Where(s => s.StartsWith("CREATE PROCEDURE sp_", StringComparison.Ordinal))
+            .Select(s => s["CREATE PROCEDURE ".Length..s.IndexOf('(')]));
+        Assert.StartsWith("INSERT INTO schema_migrations (version, description)\nVALUES (10,", statements[^1].ReplaceLineEndings("\n"));
+        Assert.False(File.Exists(Path.Combine(RepoRoot(), SchemaScript.OrderContactMigrationFile.Replace(".sql", ".grants.sql", StringComparison.Ordinal))));
+
+        // Khóa, guard, thứ tự và bản chốt của V006 giữ nguyên.
+        var v006 = File.ReadAllText(Path.Combine(RepoRoot(), SchemaScript.OrderRulesMigrationFile));
+        var v010 = File.ReadAllText(Path.Combine(RepoRoot(), SchemaScript.OrderContactMigrationFile));
+        Assert.Equal(
+        [
+            "IN  p_recipient_name  VARCHAR(150),",
+            "IN  p_recipient_phone VARCHAR(20),",
+            "IF p_recipient_name IS NULL OR TRIM(p_recipient_name) = ''",
+            "OR p_recipient_phone IS NULL OR TRIM(p_recipient_phone) = '' THEN",
+            "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ORDER_CONTACT_REQUIRED';",
+            "END IF;",
+            "recipient_name, recipient_phone,",
+            "p_recipient_name, p_recipient_phone,",
+        ], AddedCodeLines(CodeLines(Block(v006, "sp_accept_quote")), CodeLines(Block(v010, "sp_accept_quote"))));
+    }
+
     /// <summary>Mã SIGNAL của procedure và các guard nó gọi, theo bản có hiệu lực: migration mới nhất tạo lại khối đó, cuối cùng là install/02.</summary>
     private static HashSet<string> EffectiveSignals(string procedure)
     {
@@ -291,18 +319,7 @@ public class ScriptAndErrorMappingTests
     [InlineData("sp_bakery_decide_order")]
     public void Order_allowlists_equal_the_signals_of_each_procedure_and_the_guards_it_calls(string procedure)
     {
-        // Bản có hiệu lực: V006 cho accept/decide, V005 cho sp_guard_bakery_entitled, install/02 cho các guard khác.
-        var sources = new[]
-        {
-            File.ReadAllText(Path.Combine(RepoRoot(), SchemaScript.OrderRulesMigrationFile)),
-            File.ReadAllText(Path.Combine(RepoRoot(), "database", "migrations", "V005__subscription_payments.sql")),
-            File.ReadAllText(Path.Combine(RepoRoot(), "database", "install", "02_procedures.sql")),
-        };
-        string Effective(string name) => Block(sources.First(s => s.Contains($"-- ----- BLOCK: {name} -----", StringComparison.Ordinal)), name);
-
-        var body = Effective(procedure);
-        var blocks = new[] { body }.Concat(Regex.Matches(body, @"CALL (sp_guard_[a-z_]+)\(").Select(m => Effective(m.Groups[1].Value)));
-        var codes = blocks.SelectMany(b => Regex.Matches(b, @"MESSAGE_TEXT = '([A-Z_]+)'").Select(m => m.Groups[1].Value)).ToHashSet();
+        var codes = EffectiveSignals(procedure);
         var allowlist = procedure == "sp_accept_quote" ? OrderProcedureErrors.Accept : OrderProcedureErrors.Decide;
 
         Assert.Equal(codes.Order(), allowlist.Keys.Order());

@@ -19,12 +19,13 @@ public interface IOrderStore
 
     /// <summary>
     /// Khách chọn báo giá qua sp_accept_quote (procedure tự quản lý transaction, không retry). Trước CALL kiểm tra database đã
-    /// có migration V006 và báo giá thuộc đúng yêu cầu của khách trên route. Trả về id đơn từ OUT p_order_id.
+    /// có migration mới nhất của luồng đơn và báo giá thuộc đúng yêu cầu của khách trên route. Trả về id đơn từ OUT p_order_id.
     /// </summary>
-    Task<OrderWriteResult> AcceptAsync(long customerId, long requestId, long quoteId, CancellationToken cancellationToken);
+    Task<OrderWriteResult> AcceptAsync(
+        long customerId, long requestId, long quoteId, OrderContact contact, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Tiệm xác nhận/từ chối qua sp_bakery_decide_order. Trước CALL kiểm tra V006, actor là thành viên active của tiệm trên route
+    /// Tiệm xác nhận/từ chối qua sp_bakery_decide_order. Trước CALL kiểm tra phiên bản migration, actor là thành viên active của tiệm trên route
     /// và đơn thuộc đúng tiệm đó. <paramref name="reason"/> đã được service kiểm tra (null khi confirm).
     /// </summary>
     Task<OrderWriteResult> DecideAsync(
@@ -47,12 +48,13 @@ public sealed record OrderListResult(OrderReadOutcome Outcome, PagedResult<Order
 public enum OrderWriteOutcome
 {
     Saved,
-    WorkflowNotReady,            // database chưa có migration V006: không gọi procedure
+    WorkflowNotReady,            // database chưa có migration mà mã này cần: không gọi procedure
     RequestNotFound,             // không thuộc khách; NOT_REQUEST_OWNER, USER_NOT_FOUND, USER_NOT_ACTIVE, USER_NOT_CUSTOMER
     QuoteNotFound,               // không thuộc đúng yêu cầu; QUOTE_NOT_FOUND
     BakeryNotFound,              // không phải thành viên active; NOT_BAKERY_MEMBER, USER_NOT_*, BAKERY_NOT_FOUND
     OrderNotFound,               // không thuộc đúng tiệm; ORDER_NOT_FOUND
     InvalidArgument,             // INVALID_ARGUMENT, INVALID_DECISION
+    ContactRequired,             // ORDER_CONTACT_REQUIRED (V010)
     RejectionReasonRequired,     // ORDER_REJECTION_REASON_REQUIRED (V006)
     RequestNotOpen,              // REQUEST_NOT_OPEN (đã có đơn hoặc đã hủy)
     QuoteNotAvailable,           // QUOTE_NOT_AVAILABLE (superseded, withdrawn, accepted, not_selected)

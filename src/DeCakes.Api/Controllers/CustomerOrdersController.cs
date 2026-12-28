@@ -21,20 +21,25 @@ public class CustomerOrdersController(IOrderService orders) : ControllerBase
     private long CustomerId => long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!, CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// Chọn một phiên bản báo giá. Lặp lại hoặc sai trạng thái trả 409, không coi là thành công. Nếu mất kết nối khi chờ kết quả,
+    /// Chọn một phiên bản báo giá. Body <c>{ recipientName, recipientPhone }</c> bắt buộc: lưu vào đơn, tiệm chỉ thấy sau khi xác nhận.
+    /// Lặp lại hoặc sai trạng thái trả 409, không coi là thành công. Nếu mất kết nối khi chờ kết quả,
     /// không gửi lại mù: đọc GET /api/design-requests/{requestId}/order để biết đơn đã được tạo hay chưa.
     /// </summary>
     [HttpPost("design-requests/{requestId:long:min(1)}/quotes/{quoteId:long:min(1)}/accept")]
     [RequireVerifiedEmail]
     [ProducesResponseType<OrderDto>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
-    public async Task<IActionResult> Accept(long requestId, long quoteId, CancellationToken cancellationToken) =>
-        await orders.AcceptAsync(CustomerId, requestId, quoteId, cancellationToken) switch
+    public async Task<IActionResult> Accept(
+        long requestId, long quoteId, OrderContactInput input, CancellationToken cancellationToken) =>
+        await orders.AcceptAsync(CustomerId, requestId, quoteId, input, cancellationToken) switch
         {
             SaveOrderResult.Saved { Order: var order } => CreatedAtAction(nameof(Get), new { orderId = order.Id }, order),
+            SaveOrderResult.ValidationFailed failed =>
+                ValidationProblem(new ValidationProblemDetails(failed.Errors.ToDictionary(entry => entry.Key, entry => entry.Value))),
             SaveOrderResult.Rejected rejected => AcceptError(rejected.Reason),
             var other => throw new InvalidOperationException($"Kết quả không mong đợi: {other.GetType().Name}"),
         };
@@ -79,6 +84,8 @@ public class CustomerOrdersController(IOrderService orders) : ControllerBase
         OrderWriteOutcome.RequestNotFound => Coded(StatusCodes.Status404NotFound, "REQUEST_NOT_FOUND", "Không tìm thấy yêu cầu."),
         OrderWriteOutcome.QuoteNotFound => Coded(StatusCodes.Status404NotFound, "QUOTE_NOT_FOUND", "Không tìm thấy báo giá."),
         OrderWriteOutcome.InvalidArgument => Coded(StatusCodes.Status400BadRequest, "INVALID_ARGUMENT", "Tham số không hợp lệ."),
+        OrderWriteOutcome.ContactRequired => Coded(StatusCodes.Status400BadRequest, "ORDER_CONTACT_REQUIRED",
+            "Tên người nhận và số điện thoại là bắt buộc."),
         OrderWriteOutcome.RequestNotOpen => Coded(StatusCodes.Status409Conflict, "REQUEST_NOT_OPEN",
             "Yêu cầu đã có đơn hoặc không còn mở; xem đơn của yêu cầu."),
         OrderWriteOutcome.QuoteNotAvailable => Coded(StatusCodes.Status409Conflict, "QUOTE_NOT_AVAILABLE",

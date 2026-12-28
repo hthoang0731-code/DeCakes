@@ -44,6 +44,7 @@ public class OrderApiTests
     }
 
     private static object Confirm => new { decision = "confirm" };
+    private static object Contact => new { recipientName = "Người nhận", recipientPhone = "0901234567" };
 
     [Theory]
     [InlineData(CustomerOrders)]
@@ -106,12 +107,29 @@ public class OrderApiTests
         using var app = App(store);
         var (client, _) = await SignedInAsync(app, SystemRoles.Customer, verified: false);
 
-        var response = await PostAsync(client, Accept);
+        var response = await PostAsync(client, Accept, Contact);
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         Assert.Equal("EMAIL_NOT_VERIFIED", (await JsonAsync(response)).GetProperty("code").GetString());
         Assert.Equal(0, store.Calls);
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(CustomerOrders + "/31")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("""{"recipientName":"Lan","recipientPhone":"123"}""")]
+    [InlineData("""{"recipientPhone":"0901234567"}""")]
+    public async Task Accept_without_a_usable_contact_returns_400_and_does_not_call_the_store(string json)
+    {
+        var store = new OrderStore();
+        using var app = App(store);
+        var (client, _) = await SignedInAsync(app, SystemRoles.Customer);
+
+        var response = await PostAsync(client, Accept, JsonDocument.Parse(json).RootElement);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.NotEmpty((await JsonAsync(response)).GetProperty("errors").EnumerateObject());
+        Assert.Equal(0, store.Calls);
     }
 
     [Fact]
@@ -121,17 +139,19 @@ public class OrderApiTests
         using var app = App(store);
         var (client, userId) = await SignedInAsync(app, SystemRoles.Customer);
 
-        var response = await PostAsync(client, Accept, new { customerId = 999, quoteId = 1 });
+        var response = await PostAsync(client, Accept, new { recipientName = " Lan ", recipientPhone = "0901234567", customerId = 999, quoteId = 1 });
 
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         Assert.Equal("/api/orders/31", response.Headers.Location!.AbsolutePath);
         Assert.Equal($"accept:{userId}:7:9", store.WriteScope);
+        Assert.Equal(new OrderContact("Lan", "0901234567"), store.Contact);
         Assert.Equal($"customer:{userId}:31", store.ReadScope);
         var data = await JsonAsync(response);
         var fields = new[] { "id", "requestId", "quoteId", "bakeryId", "bakeryName", "status", "agreedQuoteRevisionNo", "agreedPrice",
             "currency", "agreedPickupAt", "agreedSizeDescription", "agreedServings", "agreedFlavor", "agreedDecorationDescription",
             "agreedInscriptionText", "agreedNote", "agreedDesignAssetId", "agreedDesignAssetKind", "agreedDesignVersionNo",
-            "bakeryDecidedAt", "rejectionReason", "pickedUpAt", "cancelledAt", "createdAt", "updatedAt" };
+            "bakeryDecidedAt", "rejectionReason", "pickedUpAt", "cancelledAt", "createdAt", "updatedAt",
+            "recipientName", "recipientPhone", "bakeryPhone" };
         Assert.Equal(fields.Order(), data.EnumerateObject().Select(property => property.Name).Order());
         Assert.Equal(2_500_000.50m, data.GetProperty("agreedPrice").GetDecimal());
         Assert.Equal("pending_confirmation", data.GetProperty("status").GetString());
@@ -251,6 +271,7 @@ public class OrderApiTests
     [InlineData(OrderWriteOutcome.RequestNotFound, 404, "REQUEST_NOT_FOUND")]
     [InlineData(OrderWriteOutcome.QuoteNotFound, 404, "QUOTE_NOT_FOUND")]
     [InlineData(OrderWriteOutcome.InvalidArgument, 400, "INVALID_ARGUMENT")]
+    [InlineData(OrderWriteOutcome.ContactRequired, 400, "ORDER_CONTACT_REQUIRED")]
     [InlineData(OrderWriteOutcome.RequestNotOpen, 409, "REQUEST_NOT_OPEN")]
     [InlineData(OrderWriteOutcome.QuoteNotAvailable, 409, "QUOTE_NOT_AVAILABLE")]
     [InlineData(OrderWriteOutcome.QuoteExpired, 409, "QUOTE_EXPIRED")]
@@ -264,7 +285,7 @@ public class OrderApiTests
         using var app = App(store);
         var (client, _) = await SignedInAsync(app, SystemRoles.Customer);
 
-        var response = await PostAsync(client, Accept);
+        var response = await PostAsync(client, Accept, Contact);
 
         Assert.Equal(status, (int)response.StatusCode);
         Assert.Null(response.Headers.Location);
@@ -302,7 +323,7 @@ public class OrderApiTests
         var (customer, customerId) = await SignedInAsync(app, SystemRoles.Customer);
         var (bakery, bakeryUserId) = await SignedInAsync(app, SystemRoles.Bakery);
 
-        foreach (var failure in new[] { await PostAsync(customer, Accept), await PostAsync(bakery, Decision, Confirm), await customer.GetAsync(CustomerOrders) })
+        foreach (var failure in new[] { await PostAsync(customer, Accept, Contact), await PostAsync(bakery, Decision, Confirm), await customer.GetAsync(CustomerOrders) })
         {
             Assert.Equal(HttpStatusCode.InternalServerError, failure.StatusCode);
             var body = await failure.Content.ReadAsStringAsync();
@@ -313,7 +334,7 @@ public class OrderApiTests
         var calls = store.Calls;
         app.Store.Update(customerId, account => account with { Status = UserStatuses.Disabled });
         app.Store.Update(bakeryUserId, account => account with { Status = UserStatuses.Disabled });
-        Assert.Equal(HttpStatusCode.Unauthorized, (await PostAsync(customer, Accept)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await PostAsync(customer, Accept, Contact)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await PostAsync(bakery, Decision, Confirm)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await customer.GetAsync(CustomerOrders)).StatusCode);
         Assert.Equal(calls, store.Calls);
@@ -328,6 +349,7 @@ public class OrderApiTests
         public bool Throw { get; init; }
         public int Calls { get; private set; }
         public int Reads { get; private set; }
+        public OrderContact? Contact { get; private set; }
         public string? WriteScope { get; private set; }
         public string? ReadScope { get; private set; }
         public string? ListScope { get; private set; }
@@ -362,9 +384,10 @@ public class OrderApiTests
                 ? new PagedResult<OrderDto>([Order(31)], page, pageSize, 1) : null));
         }
 
-        public Task<OrderWriteResult> AcceptAsync(long customerId, long requestId, long quoteId, CancellationToken cancellationToken)
+        public Task<OrderWriteResult> AcceptAsync(long customerId, long requestId, long quoteId, OrderContact contact, CancellationToken cancellationToken)
         {
             Count();
+            Contact = contact;
             WriteScope = $"accept:{customerId}:{requestId}:{quoteId}";
             return Task.FromResult(Write);
         }

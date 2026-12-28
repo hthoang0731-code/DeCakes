@@ -257,6 +257,8 @@ public class MySqlQuoteWriteStoreTests(MySqlTestDatabase database)
         {
             accept.Parameters.Add("p_quote_id", MySqlDbType.Int64).Value = quote;
             accept.Parameters.Add("p_customer_id", MySqlDbType.Int64).Value = customer;
+            accept.Parameters.Add("p_recipient_name", MySqlDbType.VarChar).Value = "Người nhận";
+            accept.Parameters.Add("p_recipient_phone", MySqlDbType.VarChar).Value = "0901234567";
             accept.Parameters.Add("p_order_id", MySqlDbType.Int64).Direction = ParameterDirection.Output;
             await accept.ExecuteNonQueryAsync(Ct);
         }

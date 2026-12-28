@@ -320,6 +320,8 @@ Trạng thái: `pending_confirmation → confirmed → ready → picked_up`; `pe
 | `agreed_design_asset_kind` | VARCHAR(30) | có | NULL | |
 | `agreed_design_version_no` | INT UNSIGNED | có | NULL | |
 | `agreed_design_url` | VARCHAR(1024) | có | NULL | Sao chép URL ảnh |
+| `recipient_name` | VARCHAR(150) | có | NULL | Người nhận khách xác nhận khi chọn báo giá; NULL với đơn trước V010 (mới có ở local) |
+| `recipient_phone` | VARCHAR(20) | có | NULL | Số điện thoại người nhận; dữ liệu riêng, tiệm chỉ được đọc sau khi xác nhận đơn |
 | `status` | VARCHAR(30) | không | `'pending_confirmation'` | |
 | `bakery_decided_at` | DATETIME(3) | có | NULL | |
 | `bakery_decided_by_user_id` | BIGINT | có | NULL | |
@@ -334,7 +336,7 @@ Trạng thái: `pending_confirmation → confirmed → ready → picked_up`; `pe
   - `chk_orders_status` in (`pending_confirmation`, `confirmed`, `rejected_by_bakery`, `ready`, `picked_up`, `cancelled`); `chk_orders_price` (> 0); `chk_orders_currency`; `chk_orders_agreed_size` (`agreed_size_description` hoặc `agreed_servings`).
   - `chk_orders_agreed_design`: hoặc cả ba cột ảnh (`id`, `url`, `kind`) cùng NULL, hoặc cả ba cùng có và `kind` in (`customer_reference`, `ai_generated`, `design_proposal`).
   - `chk_orders_decision`: `pending_confirmation` thì chưa có `bakery_decided_*`; `confirmed`/`rejected_by_bakery`/`ready`/`picked_up` thì phải có cả `bakery_decided_at` và `bakery_decided_by_user_id`; `cancelled` thì không ràng buộc. Đây là cơ chế bảo vệ "tiệm phải xác nhận trước khi đơn sang `confirmed`/`ready`/`picked_up`".
-  - `chk_orders_picked_up` (`status = 'picked_up'` khi và chỉ khi `picked_up_at` NOT NULL); `chk_orders_cancelled` (tương tự với `cancelled_at`).
+  - `chk_orders_picked_up` (`status = 'picked_up'` khi và chỉ khi `picked_up_at` NOT NULL); `chk_orders_cancelled` (tương tự với `cancelled_at`); `chk_orders_recipient` (`recipient_name` và `recipient_phone` cùng NULL hoặc cùng có, V010).
 - Index: `ix_orders_bakery_status (bakery_id, status)`, `ix_orders_customer_status (customer_id, status)`.
 - Các cột `agreed_*` là bản chốt sao chép từ báo giá và ảnh lúc khách chọn. Procedure không UPDATE chúng, và tài khoản `decakes_app` không có quyền UPDATE cột này.
 - `rejection_reason` không có CHECK ràng buộc với trạng thái.

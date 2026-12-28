@@ -8,8 +8,8 @@ namespace DeCakes.Infrastructure.Orders;
 
 public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) : IOrderStore
 {
-    // Version của migrations/V006__order_decision_time_rules.sql: procedure accept/decide kiểm tra giờ nhận và lý do từ chối.
-    private const int OrderWorkflowVersion = 6;
+    // Version của migrations/V010__order_contact.sql: sp_accept_quote nhận liên hệ người nhận.
+    private const int OrderWorkflowVersion = 10;
 
     private const string ActiveCustomerUser =
         "EXISTS (SELECT 1 FROM users u WHERE u.id = @actorId AND u.status = 'active' AND u.system_role = 'customer')";
@@ -29,6 +29,15 @@ public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) :
         o.agreed_design_asset_id, o.agreed_design_asset_kind, o.agreed_design_version_no,
         o.bakery_decided_at, o.rejection_reason, o.picked_up_at, o.cancelled_at, o.created_at, o.updated_at
         """;
+
+    private const string CustomerColumns = Columns + ", o.recipient_name, o.recipient_phone, b.phone AS bakery_phone";
+
+    // Cắt liên hệ ngay trong SQL: tiệm chỉ nhận được khi đã xác nhận đơn (kể cả khi đơn bị hủy sau đó).
+    // bakery_decided_at cũng có khi tiệm từ chối nên phải loại trạng thái này.
+    private const string ConfirmedByBakery = "o.bakery_decided_at IS NOT NULL AND o.status <> 'rejected_by_bakery'";
+
+    private const string BakeryColumns = Columns +
+        $", IF({ConfirmedByBakery}, o.recipient_name, NULL) AS recipient_name, IF({ConfirmedByBakery}, o.recipient_phone, NULL) AS recipient_phone, NULL AS bakery_phone";
 
     private const string FromOrders = "FROM orders o JOIN bakeries b ON b.id = o.bakery_id";
 
@@ -82,7 +91,8 @@ public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) :
             ("@orderId", orderId), cancellationToken));
     }
 
-    public async Task<OrderWriteResult> AcceptAsync(long customerId, long requestId, long quoteId, CancellationToken cancellationToken)
+    public async Task<OrderWriteResult> AcceptAsync(
+        long customerId, long requestId, long quoteId, OrderContact contact, CancellationToken cancellationToken)
     {
         // Procedure tự START TRANSACTION/COMMIT: connection riêng cho thao tác này, không có transaction ứng dụng.
         // Không retry: nếu kết nối đứt khi CALL, đơn có thể đã được tạo; client đọc GET /api/design-requests/{id}/order.
@@ -104,6 +114,8 @@ public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) :
         await using var command = Procedure(connection, "sp_accept_quote");
         command.Parameters.Add("p_quote_id", MySqlDbType.Int64).Value = quoteId;
         command.Parameters.Add("p_customer_id", MySqlDbType.Int64).Value = customerId;
+        command.Parameters.Add("p_recipient_name", MySqlDbType.VarChar).Value = contact.RecipientName;
+        command.Parameters.Add("p_recipient_phone", MySqlDbType.VarChar).Value = contact.RecipientPhone;
         var output = command.Parameters.Add("p_order_id", MySqlDbType.Int64);
         output.Direction = ParameterDirection.Output;
         var result = await CallAsync(command, OrderProcedureErrors.Accept, cancellationToken);
@@ -142,7 +154,7 @@ public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) :
         return new OrderWriteResult(result, result == OrderWriteOutcome.Saved ? orderId : null);
     }
 
-    // Kiểm tra lúc thao tác (không lúc khởi động/health): chưa có V006 thì procedure cũ thiếu kiểm tra giờ nhận/lý do, không gọi.
+    // Kiểm tra lúc thao tác (không lúc khởi động/health): thiếu migration thì procedure cũ không khớp mã này, không gọi.
     private static async Task<bool> WorkflowReadyAsync(MySqlConnection connection, CancellationToken cancellationToken)
     {
         await using var command = new MySqlCommand("SELECT 1 FROM schema_migrations WHERE version = @version", connection);
@@ -189,7 +201,7 @@ public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) :
         MySqlConnection connection, string where, long actorUserId, long? bakeryId, (string Name, long Value) key,
         CancellationToken cancellationToken)
     {
-        await using var command = new MySqlCommand($"SELECT {Columns} {FromOrders} WHERE {where}", connection);
+        await using var command = new MySqlCommand($"SELECT {ColumnsFor(bakeryId)} {FromOrders} WHERE {where}", connection);
         AddScope(command, actorUserId, bakeryId);
         command.Parameters.Add(key.Name, MySqlDbType.Int64).Value = key.Value;
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -211,7 +223,7 @@ public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) :
 
         var items = new List<OrderDto>();
         await using (var command = new MySqlCommand(
-                         $"SELECT {Columns} {FromOrders} WHERE {where} ORDER BY o.created_at DESC, o.id DESC LIMIT @limit OFFSET @offset", connection))
+                         $"SELECT {ColumnsFor(bakeryId)} {FromOrders} WHERE {where} ORDER BY o.created_at DESC, o.id DESC LIMIT @limit OFFSET @offset", connection))
         {
             AddScope(command, actorUserId, bakeryId);
             if (status is not null) command.Parameters.Add("@status", MySqlDbType.VarChar).Value = status;
@@ -223,6 +235,8 @@ public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) :
 
         return new PagedResult<OrderDto>(items, page, pageSize, total);
     }
+
+    private static string ColumnsFor(long? bakeryId) => bakeryId.HasValue ? BakeryColumns : CustomerColumns;
 
     private static OrderReadResult Found(OrderDto? order) => order is null
         ? new OrderReadResult(OrderReadOutcome.OrderNotFound)
@@ -245,7 +259,12 @@ public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) :
         NullableInt64(reader, "agreed_design_asset_id"), NullableString(reader, "agreed_design_asset_kind"),
         NullableInt64(reader, "agreed_design_version_no"), NullableDateTime(reader, "bakery_decided_at"),
         NullableString(reader, "rejection_reason"), NullableDateTime(reader, "picked_up_at"), NullableDateTime(reader, "cancelled_at"),
-        reader.GetDateTime("created_at"), reader.GetDateTime("updated_at"));
+        reader.GetDateTime("created_at"), reader.GetDateTime("updated_at"))
+    {
+        RecipientName = NullableString(reader, "recipient_name"),
+        RecipientPhone = NullableString(reader, "recipient_phone"),
+        BakeryPhone = NullableString(reader, "bakery_phone"),
+    };
 
     private static string? NullableString(MySqlDataReader reader, string name) =>
         reader.IsDBNull(reader.GetOrdinal(name)) ? null : reader.GetString(name);

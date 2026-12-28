@@ -184,6 +184,8 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 
 ## 10. `sp_accept_quote`
 
+> **Bản có hiệu lực (local): [V010](migrations/V010__order_contact.sql)**, chưa áp dụng lên Aiven. Thêm `IN p_recipient_name VARCHAR(150)`, `IN p_recipient_phone VARCHAR(20)` trước `p_order_id`, bắt buộc (`ORDER_CONTACT_REQUIRED`), và ghi vào đơn. Phần khác giữ nguyên bản V006.
+
 - **Vị trí**: P dòng 489-603.
 - **Chức năng**: khách chọn báo giá và tạo đơn kèm bản chốt trong một transaction.
 - **Tham số**: `IN p_quote_id BIGINT`, `IN p_customer_id BIGINT`, `OUT p_order_id BIGINT`.

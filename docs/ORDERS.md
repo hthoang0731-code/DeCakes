@@ -4,6 +4,8 @@ Ngày 02/11/2026, nhánh `feature/orders`. Gồm: khách chọn báo giá tạo 
 
 > **V006 đã áp dụng lên Aiven ngày 02/11/2026**, database hiện ở version 6. Hai procedure khớp mã đã duyệt; dữ liệu nghiệp vụ giữ nguyên. Xem [báo cáo triển khai](AIVEN_V006_DEPLOYMENT_2026-11-02.md); không chạy lại V006. Trên database khác chưa có V006, accept và decision vẫn trả 503 `ORDER_WORKFLOW_NOT_READY`, còn API đọc đơn vẫn chạy. Đã nghiệm thu thao tác ghi Orders trên Aiven bằng email mô phỏng Resend: **58 request/83 kiểm tra đạt**, dữ liệu gốc giữ nguyên; xem [báo cáo nghiệm thu](AIVEN_ORDERS_ACCEPTANCE_2026-11-02.md). Chưa chứng minh thư tới Inbox thật.
 
+> **V010 mới chỉ có ở local.** Mã backend hiện tại đòi hỏi version 10 (`OrderWorkflowVersion`) và đọc cột của V010, nên phải áp dụng V007–V010 lên Aiven (cần duyệt riêng) trước khi chạy bản này với database đó. Các mục kiểm chứng bên dưới là lịch sử của V006.
+
 ## Quy tắc nghiệp vụ đã duyệt
 
 - Gửi báo giá là cam kết sơ bộ; tiệm xác nhận đơn sau khi khách chọn là bước chốt cuối.
@@ -19,7 +21,7 @@ Ngày 02/11/2026, nhánh `feature/orders`. Gồm: khách chọn báo giá tạo 
 
 | Endpoint | Quyền | Kết quả |
 | --- | --- | --- |
-| `POST /api/design-requests/{requestId}/quotes/{quoteId}/accept` | Customer, **email đã xác minh**, CSRF | 201, `Location: /api/orders/{id}`, body là bản chốt |
+| `POST /api/design-requests/{requestId}/quotes/{quoteId}/accept` | Customer, **email đã xác minh**, CSRF | Body `{ recipientName, recipientPhone }`. 201, `Location: /api/orders/{id}`, body là bản chốt |
 | `GET /api/orders` | Customer | Trang đơn của khách |
 | `GET /api/orders/{orderId}` | Customer | Một đơn của khách |
 | `GET /api/design-requests/{requestId}/order` | Customer | Đơn của một yêu cầu (dùng để đối chiếu sau lỗi mạng) |
@@ -32,6 +34,14 @@ Ngày 02/11/2026, nhánh `feature/orders`. Gồm: khách chọn báo giá tạo 
 - Danh sách nhận `status`, `page`, `pageSize` theo `Paging`: mặc định trang 1, cỡ 20, tối đa 100. `status` thuộc mọi giá trị của `chk_orders_status`: `pending_confirmation`, `confirmed`, `rejected_by_bakery`, `ready`, `picked_up`, `cancelled`. Sắp xếp `created_at DESC, id DESC`. Tham số sai trả 400 trước khi truy vấn. Kết quả `{ items, page, pageSize, totalCount }`.
 - Thao tác lặp hoặc sai trạng thái trả 409, không bao giờ coi là thành công.
 
+### Body chọn báo giá
+
+`{ "recipientName": "...", "recipientPhone": "..." }`, cả hai bắt buộc (quyết định 2.7, 8.4).
+
+- `recipientName`: trim, NFC, tối đa 150 ký tự, không ký tự điều khiển.
+- `recipientPhone`: trim, tối đa 20 ký tự gồm chữ số, khoảng trắng và `+ - ( ) .`, có 8–15 chữ số. Lưu đúng định dạng khách nhập.
+- Sai quy tắc trả 400 với `errors.recipientName`/`errors.recipientPhone`, chưa gọi database. Chỉ lưu vào đơn, không đổi tài khoản.
+
 ### Body quyết định
 
 `{ "decision": "confirm" | "reject", "reason": "..." }`
@@ -42,11 +52,12 @@ Ngày 02/11/2026, nhánh `feature/orders`. Gồm: khách chọn báo giá tạo 
 
 ## Bản chốt và cách ly dữ liệu
 
-Body đơn: `id, requestId, quoteId, bakeryId, bakeryName, status, agreedQuoteRevisionNo, agreedPrice, currency, agreedPickupAt, agreedSizeDescription, agreedServings, agreedFlavor, agreedDecorationDescription, agreedInscriptionText, agreedNote, agreedDesignAssetId, agreedDesignAssetKind, agreedDesignVersionNo, bakeryDecidedAt, rejectionReason, pickedUpAt, cancelledAt, createdAt, updatedAt`.
+Body đơn: `id, requestId, quoteId, bakeryId, bakeryName, status, agreedQuoteRevisionNo, agreedPrice, currency, agreedPickupAt, agreedSizeDescription, agreedServings, agreedFlavor, agreedDecorationDescription, agreedInscriptionText, agreedNote, agreedDesignAssetId, agreedDesignAssetKind, agreedDesignVersionNo, bakeryDecidedAt, rejectionReason, pickedUpAt, cancelledAt, createdAt, updatedAt, recipientName, recipientPhone, bakeryPhone`.
 
 - Nội dung đọc từ `orders.agreed_*`, không dựng lại từ báo giá, yêu cầu hay ảnh hiện tại. Sửa nguồn sau khi chốt không đổi đơn (đã kiểm thử bằng UPDATE trực tiếp lên quotes/media_assets/design_requests).
 - `bakeryName` là tên hiện tại của tiệm, không thuộc bản chốt.
-- Không trả email, điện thoại, `customer_id`, password hash, `bakery_decided_by_user_id`. Chưa trả `agreed_design_url` vì cơ chế phục vụ ảnh riêng tư chưa chốt; chỉ trả id/loại/phiên bản ảnh.
+- **Liên hệ (V010)**: khách luôn thấy `recipientName`, `recipientPhone` của mình và `bakeryPhone` (số công khai hiện tại của tiệm). Tiệm nhận `null` cho hai trường người nhận tới khi đã xác nhận đơn; vẫn thấy nếu đơn bị hủy sau đó, không bao giờ thấy nếu tiệm từ chối hoặc đơn hủy trước khi xác nhận. Câu SQL phía tiệm cắt dữ liệu, `bakeryPhone` phía tiệm luôn `null`. Đơn tạo trước V010 không có liên hệ. `ToString()` của các record này không in số điện thoại.
+- Không trả email, `customer_id`, password hash, `bakery_decided_by_user_id`. Chưa trả `agreed_design_url` vì cơ chế phục vụ ảnh riêng tư chưa chốt; chỉ trả id/loại/phiên bản ảnh.
 - Thời gian là UTC.
 - Mỗi SELECT kiểm tra lại user active và quyền: khách theo `orders.customer_id` + user `active`/role `customer`; tiệm theo `orders.bakery_id` của route + membership `active` + user `active`/role `bakery`.
 - Đơn của khách khác: 404 `ORDER_NOT_FOUND`; yêu cầu của khách khác: 404 `REQUEST_NOT_FOUND`. Không phân biệt "không tồn tại" với "không có quyền".
@@ -80,7 +91,7 @@ Body đơn: `id, requestId, quoteId, bakeryId, bakeryName, status, agreedQuoteRe
 | Không phải thành viên active (`NOT_BAKERY_MEMBER`, `USER_NOT_*`, `BAKERY_NOT_FOUND` khi decide) | 404 `BAKERY_NOT_FOUND` |
 | Đơn không thuộc tiệm/khách (`ORDER_NOT_FOUND`) | 404 `ORDER_NOT_FOUND` |
 | Body/tham số sai; `INVALID_ARGUMENT`, `INVALID_DECISION` | 400 ValidationProblemDetails / 400 `INVALID_ARGUMENT` |
-| `ORDER_REJECTION_REASON_REQUIRED` (procedure) | 400 cùng mã |
+| `ORDER_REJECTION_REASON_REQUIRED`, `ORDER_CONTACT_REQUIRED` (procedure) | 400 cùng mã |
 | `REQUEST_NOT_OPEN` (đã có đơn, đã hủy, chọn lại), `QUOTE_NOT_AVAILABLE` (superseded/withdrawn/accepted/not_selected), `QUOTE_EXPIRED`, `QUOTE_PICKUP_PASSED` | 409 cùng mã |
 | `DESIGN_ASSET_*` khi accept (ảnh của báo giá không còn hợp lệ) | 409 `DESIGN_ASSET_INVALID` |
 | `BAKERY_NOT_ACTIVE` (accept gồm cả `BAKERY_NOT_FOUND`), `BAKERY_SUBSCRIPTION_INACTIVE` (chỉ accept) | 409 cùng mã |

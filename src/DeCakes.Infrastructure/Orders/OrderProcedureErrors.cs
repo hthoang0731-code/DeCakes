@@ -5,7 +5,7 @@ namespace DeCakes.Infrastructure.Orders;
 /// <summary>
 /// Allowlist mã SIGNAL (SQLSTATE 45000, MESSAGE_TEXT) riêng cho từng procedure của Orders, gồm các guard mà procedure đó gọi.
 /// Mã ngoài danh sách của đúng procedure (kể cả mã của procedure khác) không được ánh xạ và lan ra thành lỗi 500 đã che.
-/// Nguồn có hiệu lực: migrations/V006__order_decision_time_rules.sql (sp_accept_quote, sp_bakery_decide_order),
+/// Nguồn có hiệu lực: V010 (sp_accept_quote), V006 (sp_bakery_decide_order),
 /// V005 (sp_guard_bakery_entitled) và install/02 (các guard khác).
 /// </summary>
 internal static class OrderProcedureErrors
@@ -16,6 +16,7 @@ internal static class OrderProcedureErrors
     public static readonly IReadOnlyDictionary<string, OrderWriteOutcome> Accept = new Dictionary<string, OrderWriteOutcome>(StringComparer.Ordinal)
     {
         ["INVALID_ARGUMENT"] = OrderWriteOutcome.InvalidArgument,
+        ["ORDER_CONTACT_REQUIRED"] = OrderWriteOutcome.ContactRequired,
         ["QUOTE_NOT_FOUND"] = OrderWriteOutcome.QuoteNotFound,
         // Khách mất quyền giữa lần kiểm tra trước CALL và lúc procedure giữ khóa: như yêu cầu không thuộc khách.
         ["USER_NOT_FOUND"] = OrderWriteOutcome.RequestNotFound,

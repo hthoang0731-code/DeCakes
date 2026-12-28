@@ -22,6 +22,7 @@ public class MySqlRequestResponseTests(MySqlTestDatabase database)
     private MySqlDesignRequestStore Requests => new(database.Factory);
     private MySqlBakeryWorkspaceStore Workspace => new(database.Factory);
     private MySqlQuoteStore Quotes => new(database.Factory);
+    private static readonly OrderContact Contact = new OrderContact("Người nhận", "0901 234 567");
     private MySqlOrderStore Orders => new(database.Factory);
 
     private sealed record Scene(long Customer, long Owner, long Bakery, long Request);
@@ -111,7 +112,7 @@ public class MySqlRequestResponseTests(MySqlTestDatabase database)
 
         Assert.Equal(CancelRequestOutcome.RequestNotOpen, await Requests.CancelAsync(s.Request, s.Customer, null, Ct));
         Assert.Equal(QuoteWriteOutcome.RequestNotOpen, (await Quotes.CreateAsync(s.Owner, s.Bakery, s.Request, QuoteContent(), Ct)).Outcome);
-        Assert.Equal(OrderWriteOutcome.RequestNotOpen, (await Orders.AcceptAsync(s.Customer, s.Request, quote, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.RequestNotOpen, (await Orders.AcceptAsync(s.Customer, s.Request, quote, Contact, Ct)).Outcome);
         Assert.Equal(RespondRequestOutcome.RequestNotOpen, await Workspace.DeclineAsync(s.Owner, s.Bakery, s.Request, "Bận", Ct));
     }
 
@@ -123,7 +124,7 @@ public class MySqlRequestResponseTests(MySqlTestDatabase database)
         Assert.Equal(CancelRequestOutcome.Cancelled, await Requests.CancelAsync(draft, s.Customer, null, Ct));
         Assert.Null((await Requests.FindForCustomerAsync(draft, s.Customer, Ct))!.CancelReason);
 
-        var accepted = await Orders.AcceptAsync(s.Customer, s.Request, await QuoteAsync(s), Ct);
+        var accepted = await Orders.AcceptAsync(s.Customer, s.Request, await QuoteAsync(s), Contact, Ct);
         Assert.Equal(OrderWriteOutcome.Saved, accepted.Outcome);
         Assert.Equal(CancelRequestOutcome.RequestNotOpen, await Requests.CancelAsync(s.Request, s.Customer, "Đổi ý", Ct));
         Assert.Equal("ordered", await StatusAsync("design_requests", s.Request));
@@ -190,7 +191,7 @@ public class MySqlRequestResponseTests(MySqlTestDatabase database)
         Assert.Equal(SendToBakeryOutcome.Sent, await Requests.SendToBakeryAsync(s.Request, s.Customer, otherBakery, Ct));
         Assert.Equal(BakeryRequestOutcomes.Open, await OutcomeAsync(s.Owner, s.Bakery, s.Request));
 
-        var order = (await Orders.AcceptAsync(s.Customer, s.Request, await QuoteAsync(s), Ct)).OrderId!.Value;
+        var order = (await Orders.AcceptAsync(s.Customer, s.Request, await QuoteAsync(s), Contact, Ct)).OrderId!.Value;
         Assert.Equal(BakeryRequestOutcomes.OrderedHere, await OutcomeAsync(s.Owner, s.Bakery, s.Request));
         Assert.Equal(BakeryRequestOutcomes.ChoseOther, await OutcomeAsync(otherOwner, otherBakery, s.Request));
 
@@ -218,7 +219,7 @@ public class MySqlRequestResponseTests(MySqlTestDatabase database)
         var accepted = await SceneAsync();
         var quote = await QuoteAsync(accepted);
         await PickupPassedAsync(accepted.Request);
-        Assert.Equal(OrderWriteOutcome.Saved, (await Orders.AcceptAsync(accepted.Customer, accepted.Request, quote, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.Saved, (await Orders.AcceptAsync(accepted.Customer, accepted.Request, quote, Contact, Ct)).Outcome);
     }
 
     // ---------- Đồng thời ----------
@@ -255,7 +256,7 @@ public class MySqlRequestResponseTests(MySqlTestDatabase database)
             var s = await SceneAsync();
             var quote = await QuoteAsync(s);
             var cancel = Task.Run(() => Requests.CancelAsync(s.Request, s.Customer, null, Ct));
-            var accept = Task.Run(() => Orders.AcceptAsync(s.Customer, s.Request, quote, Ct));
+            var accept = Task.Run(() => Orders.AcceptAsync(s.Customer, s.Request, quote, Contact, Ct));
             await Task.WhenAll(cancel, accept);
 
             var cancelled = (await cancel) == CancelRequestOutcome.Cancelled;

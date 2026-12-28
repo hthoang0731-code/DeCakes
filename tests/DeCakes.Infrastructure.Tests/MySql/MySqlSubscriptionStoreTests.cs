@@ -135,7 +135,7 @@ public class MySqlSubscriptionStoreTests(MySqlTestDatabase database)
         Assert.Equal(SendToBakeryOutcome.Sent, await SendAsync(unquoted, customer, bakery));
         var (signal, ordered) = await CreateQuoteAsync(first, bakery, staff);
         Assert.Null(signal);
-        var (_, pendingOrder) = await ProcedureAsync("sp_accept_quote", "p_order_id", ("p_quote_id", ordered), ("p_customer_id", customer));
+        var (_, pendingOrder) = await ProcedureAsync("sp_accept_quote", "p_order_id", ("p_quote_id", ordered), ("p_customer_id", customer), ("p_recipient_name", "Người nhận"), ("p_recipient_phone", "0901234567"));
         Assert.NotNull(pendingOrder);
         var (_, beforeExpiry) = await CreateQuoteAsync(second, bakery, owner);
         Assert.NotNull(beforeExpiry);
@@ -151,7 +151,7 @@ public class MySqlSubscriptionStoreTests(MySqlTestDatabase database)
             ("p_estimated_pickup_at", DateTime.UtcNow.AddDays(9)), ("p_valid_until", DateTime.UtcNow.AddDays(3)), ("p_design_asset_id", null))).Signal);
         // Báo giá tạo trước khi hết hạn cũng không được chọn để tạo đơn mới.
         Assert.Equal("BAKERY_SUBSCRIPTION_INACTIVE",
-            (await ProcedureAsync("sp_accept_quote", "p_order_id", ("p_quote_id", beforeExpiry), ("p_customer_id", customer))).Signal);
+            (await ProcedureAsync("sp_accept_quote", "p_order_id", ("p_quote_id", beforeExpiry), ("p_customer_id", customer), ("p_recipient_name", "Người nhận"), ("p_recipient_phone", "0901234567"))).Signal);
         Assert.Equal("submitted", await database.AdminScalarAsync("SELECT status FROM quotes WHERE id = @q", ("@q", beforeExpiry)));
 
         // Đơn đã có vẫn xử lý được; rút báo giá vẫn được.

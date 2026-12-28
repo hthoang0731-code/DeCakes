@@ -19,6 +19,8 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
     private MySqlOrderStore Store => new(database.Factory);
     private MySqlQuoteStore Quotes => new(database.Factory);
 
+    private static readonly OrderContact Contact = new OrderContact("Người nhận", "0901 234 567");
+
     // Toàn bộ dòng đơn (gồm agreed_design_url và người quyết định) để chứng minh không bị đổi.
     private const string OrderRowSql =
         """
@@ -26,7 +28,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
                agreed_pickup_at, IFNULL(agreed_size_description, '-'), IFNULL(agreed_servings, '-'), agreed_flavor,
                agreed_decoration_description, IFNULL(agreed_inscription_text, '-'), IFNULL(agreed_note, '-'),
                IFNULL(agreed_design_asset_id, '-'), IFNULL(agreed_design_asset_kind, '-'), IFNULL(agreed_design_version_no, '-'),
-               IFNULL(agreed_design_url, '-'), status, IFNULL(bakery_decided_at, '-'), IFNULL(bakery_decided_by_user_id, '-'),
+               IFNULL(agreed_design_url, '-'), IFNULL(recipient_name, '-'), IFNULL(recipient_phone, '-'), status, IFNULL(bakery_decided_at, '-'), IFNULL(bakery_decided_by_user_id, '-'),
                IFNULL(rejection_reason, '-'), IFNULL(picked_up_at, '-'), IFNULL(cancelled_at, '-'), created_at, updated_at)
           FROM orders WHERE id = @o
         """;
@@ -72,7 +74,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
 
     private async Task<long> AcceptedAsync(long customer, long request, long quote)
     {
-        var result = await Store.AcceptAsync(customer, request, quote, Ct);
+        var result = await Store.AcceptAsync(customer, request, quote, Contact, Ct);
         Assert.Equal(OrderWriteOutcome.Saved, result.Outcome);
         return result.OrderId!.Value;
     }
@@ -154,7 +156,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         var quote = (await Quotes.ReviseAsync(owner, bakery, request, first, values, Ct)).QuoteId!.Value;
         var losing = await QuoteAsync(other, competitor, request);
 
-        var result = await Store.AcceptAsync(customer, request, quote, Ct);
+        var result = await Store.AcceptAsync(customer, request, quote, Contact, Ct);
 
         Assert.Equal(OrderWriteOutcome.Saved, result.Outcome);
         Assert.Equal(result.OrderId, Convert.ToInt64(await database.AdminScalarAsync("SELECT id FROM orders WHERE design_request_id=@r", ("@r", request))));
@@ -182,7 +184,8 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         await database.AdminExecuteAsync("UPDATE design_requests SET budget_max=5, flavor='Khác' WHERE id=@r", ("@r", request));
         Assert.Equal(before, await OrderRowAsync(order.Id));
         Assert.Equal(order, (await Store.FindForCustomerAsync(customer, order.Id, Ct)).Order);
-        Assert.Equal(order, (await Store.FindForBakeryAsync(owner, bakery, order.Id, Ct)).Order);
+        Assert.Equal(order with { RecipientName = null, RecipientPhone = null, BakeryPhone = null },
+            (await Store.FindForBakeryAsync(owner, bakery, order.Id, Ct)).Order);
     }
 
     [MySqlFact]
@@ -194,10 +197,10 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         var strangerQuote = await QuoteAsync(owner, bakery, strangerRequest);
         var mine = await RequestAsync(customer, bakery);
 
-        Assert.Equal(OrderWriteOutcome.RequestNotFound, (await Store.AcceptAsync(stranger, request, quote, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.RequestNotFound, (await Store.AcceptAsync(stranger, request, quote, Contact, Ct)).Outcome);
         // Báo giá của yêu cầu khác qua route yêu cầu của mình: chặn trước CALL.
-        Assert.Equal(OrderWriteOutcome.QuoteNotFound, (await Store.AcceptAsync(customer, mine, strangerQuote, Ct)).Outcome);
-        Assert.Equal(OrderWriteOutcome.QuoteNotFound, (await Store.AcceptAsync(customer, mine, long.MaxValue, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.QuoteNotFound, (await Store.AcceptAsync(customer, mine, strangerQuote, Contact, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.QuoteNotFound, (await Store.AcceptAsync(customer, mine, long.MaxValue, Contact, Ct)).Outcome);
         Assert.Equal("submitted", await StatusAsync("quotes", strangerQuote));
         Assert.Equal(0, await OrderCountAsync(strangerRequest));
 
@@ -225,7 +228,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         var quotes = new[] { await QuoteAsync(ownerA, bakeryA, request), await QuoteAsync(ownerB, bakeryB, request) };
 
         var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(i =>
-            Task.Run(() => Store.AcceptAsync(customer, request, quotes[i % 2], Ct))));
+            Task.Run(() => Store.AcceptAsync(customer, request, quotes[i % 2], Contact, Ct))));
 
         var winner = Assert.Single(results, r => r.Outcome == OrderWriteOutcome.Saved);
         Assert.All(results.Where(r => r.Outcome != OrderWriteOutcome.Saved), r => Assert.Equal(OrderWriteOutcome.RequestNotOpen, r.Outcome));
@@ -233,7 +236,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         var accepted = (await Store.FindForCustomerAsync(customer, winner.OrderId!.Value, Ct)).Order!.QuoteId;
         Assert.Equal(("accepted", "not_selected"), (await StatusAsync("quotes", accepted), await StatusAsync("quotes", quotes.Single(q => q != accepted))));
         // Chọn lại chính báo giá đã accepted cũng là xung đột, không tạo đơn thứ hai.
-        Assert.Equal(OrderWriteOutcome.RequestNotOpen, (await Store.AcceptAsync(customer, request, accepted, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.RequestNotOpen, (await Store.AcceptAsync(customer, request, accepted, Contact, Ct)).Outcome);
     }
 
     [MySqlFact]
@@ -246,18 +249,18 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         var revisedRequest = await RequestAsync(customer, bakery);
         var old = await QuoteAsync(owner, bakery, revisedRequest);
         Assert.Equal(QuoteWriteOutcome.Saved, (await Quotes.ReviseAsync(owner, bakery, revisedRequest, old, Values(), Ct)).Outcome);
-        Assert.Equal(OrderWriteOutcome.QuoteNotAvailable, (await Store.AcceptAsync(customer, revisedRequest, old, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.QuoteNotAvailable, (await Store.AcceptAsync(customer, revisedRequest, old, Contact, Ct)).Outcome);
 
         var withdrawnRequest = await RequestAsync(customer, bakery);
         var withdrawn = await QuoteAsync(owner, bakery, withdrawnRequest);
         Assert.Equal(QuoteWriteOutcome.Saved, (await Quotes.WithdrawAsync(owner, bakery, withdrawnRequest, withdrawn, "Đổi lịch", Ct)).Outcome);
-        Assert.Equal(OrderWriteOutcome.QuoteNotAvailable, (await Store.AcceptAsync(customer, withdrawnRequest, withdrawn, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.QuoteNotAvailable, (await Store.AcceptAsync(customer, withdrawnRequest, withdrawn, Contact, Ct)).Outcome);
 
         var expiredRequest = await RequestAsync(customer, bakery);
         var expired = await QuoteAsync(owner, bakery, expiredRequest);
         await database.AdminExecuteAsync(
             "UPDATE quotes SET created_at=UTC_TIMESTAMP(3)-INTERVAL 3 DAY, valid_until=UTC_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE id=@q", ("@q", expired));
-        Assert.Equal(OrderWriteOutcome.QuoteExpired, (await Store.AcceptAsync(customer, expiredRequest, expired, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.QuoteExpired, (await Store.AcceptAsync(customer, expiredRequest, expired, Contact, Ct)).Outcome);
 
         // Báo giá cũ (trước quy tắc validUntil <= estimatedPickupAt): chưa hết hạn nhưng giờ nhận đã qua.
         var legacyRequest = await RequestAsync(customer, bakery);
@@ -267,7 +270,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
             UPDATE quotes SET created_at=UTC_TIMESTAMP(3)-INTERVAL 3 DAY, estimated_pickup_at=UTC_TIMESTAMP(3)-INTERVAL 1 HOUR,
                    valid_until=UTC_TIMESTAMP(3)+INTERVAL 1 DAY WHERE id=@q
             """, ("@q", legacy));
-        Assert.Equal(OrderWriteOutcome.QuotePickupPassed, (await Store.AcceptAsync(customer, legacyRequest, legacy, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.QuotePickupPassed, (await Store.AcceptAsync(customer, legacyRequest, legacy, Contact, Ct)).Outcome);
 
         foreach (var (request, quote) in new[] { (revisedRequest, old), (withdrawnRequest, withdrawn), (expiredRequest, expired), (legacyRequest, legacy) })
         {
@@ -290,7 +293,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         await database.AdminExecuteAsync("UPDATE quotes SET valid_until=@d WHERE id=@q", ("@d", deadline), ("@q", quote));
 
         var result = await WhileLockedAsync("SELECT id FROM design_requests WHERE id=@r FOR UPDATE", ("@r", request), deadline,
-            () => Store.AcceptAsync(customer, request, quote, Ct));
+            () => Store.AcceptAsync(customer, request, quote, Contact, Ct));
 
         Assert.Equal(OrderWriteOutcome.QuoteExpired, result.Outcome);
         Assert.Equal(0, await OrderCountAsync(request));
@@ -310,7 +313,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
 
         // V005 lấy giờ trước guard gói nên sẽ tạo đơn với giờ nhận đã qua; V006 lấy lại giờ sau guard.
         var result = await WhileLockedAsync("SELECT id FROM bakery_subscription_periods WHERE bakery_id=@b FOR UPDATE", ("@b", bakery), deadline,
-            () => Store.AcceptAsync(customer, request, quote, Ct));
+            () => Store.AcceptAsync(customer, request, quote, Contact, Ct));
 
         Assert.Equal(OrderWriteOutcome.QuotePickupPassed, result.Outcome);
         Assert.Equal(0, await OrderCountAsync(request));
@@ -344,9 +347,10 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         Assert.Equal(OrderWriteOutcome.OrderNotPending, (await Store.DecideAsync(owner, bakery, order, "confirm", null, Ct)).Outcome);
         Assert.Equal(decided, await OrderRowAsync(order));
         // Không mở lại yêu cầu, không tạo được đơn thứ hai.
-        Assert.Equal(OrderWriteOutcome.RequestNotOpen, (await Store.AcceptAsync(customer, request, quote, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.RequestNotOpen, (await Store.AcceptAsync(customer, request, quote, Contact, Ct)).Outcome);
         Assert.Equal(1, await OrderCountAsync(request));
-        Assert.Equal(rejected, (await Store.FindForCustomerRequestAsync(customer, request, Ct)).Order);
+        Assert.Equal(rejected with { RecipientName = Contact.RecipientName, RecipientPhone = Contact.RecipientPhone },
+            (await Store.FindForCustomerRequestAsync(customer, request, Ct)).Order! with { BakeryPhone = null });
     }
 
     [MySqlFact]
@@ -431,7 +435,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         await database.AdminExecuteAsync(
             "UPDATE bakery_subscription_periods SET starts_at=UTC_TIMESTAMP(3)-INTERVAL 2 DAY, ends_at=UTC_TIMESTAMP(3)-INTERVAL 1 DAY WHERE bakery_id=@b", ("@b", bakery));
 
-        Assert.Equal(OrderWriteOutcome.BakerySubscriptionInactive, (await Store.AcceptAsync(customer, newRequest, newQuote, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.BakerySubscriptionInactive, (await Store.AcceptAsync(customer, newRequest, newQuote, Contact, Ct)).Outcome);
         Assert.Equal(0, await OrderCountAsync(newRequest));
         Assert.Equal(OrderWriteOutcome.Saved, (await Store.DecideAsync(owner, bakery, expiredOrder, "confirm", null, Ct)).Outcome);
         // Hết hạn gói vẫn đọc được lịch sử đơn.
@@ -444,7 +448,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         var thirdQuote = await QuoteAsync(suspendedOwner, suspended, third);
         await database.AdminExecuteAsync("UPDATE bakeries SET profile_status='suspended' WHERE id=@b", ("@b", suspended));
 
-        Assert.Equal(OrderWriteOutcome.BakeryNotActive, (await Store.AcceptAsync(suspendedCustomer, third, thirdQuote, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.BakeryNotActive, (await Store.AcceptAsync(suspendedCustomer, third, thirdQuote, Contact, Ct)).Outcome);
         Assert.Equal(OrderWriteOutcome.BakeryNotActive, (await Store.DecideAsync(suspendedOwner, suspended, first, "confirm", null, Ct)).Outcome);
         Assert.Equal(OrderWriteOutcome.Saved, (await Store.DecideAsync(suspendedOwner, suspended, second, "reject", "Tiệm tạm ngừng", Ct)).Outcome);
         Assert.Equal("pending_confirmation", (await Store.FindForBakeryAsync(suspendedOwner, suspended, first, Ct)).Order!.Status);
@@ -458,18 +462,59 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
     }
 
     [MySqlFact]
-    public async Task Writes_are_blocked_before_call_until_migration_v006_is_recorded_while_reads_keep_working()
+    public async Task Contact_reaches_the_bakery_only_after_it_confirms_and_the_procedure_requires_it()
+    {
+        var (customer, owner, bakery, _, _, order) = await PendingOrderAsync();
+        await database.AdminExecuteAsync("UPDATE bakeries SET phone='028 1234 5678' WHERE id=@b", ("@b", bakery));
+        async Task<OrderDto> ForBakeryAsync(long id)
+        {
+            var one = (await Store.FindForBakeryAsync(owner, bakery, id, Ct)).Order!;
+            var listed = (await Store.ListForBakeryAsync(owner, bakery, null, 1, 100, Ct)).Page!.Items.Single(item => item.Id == id);
+            Assert.Equal(one, listed);
+            Assert.Null(one.BakeryPhone);
+            return one;
+        }
+
+        var mine = (await Store.FindForCustomerAsync(customer, order, Ct)).Order!;
+        Assert.Equal((Contact.RecipientName, Contact.RecipientPhone, "028 1234 5678"), (mine.RecipientName, mine.RecipientPhone, mine.BakeryPhone));
+        var pending = await ForBakeryAsync(order);
+        Assert.Equal((null, null), (pending.RecipientName, pending.RecipientPhone));
+
+        // Hủy trước khi xác nhận: tiệm không bao giờ thấy liên hệ.
+        var early = await PendingOrderInAsync(customer, owner, bakery);
+        await database.AdminExecuteAsync("UPDATE orders SET status='cancelled', cancelled_at=UTC_TIMESTAMP(3) WHERE id=@o", ("@o", early));
+        Assert.Null((await ForBakeryAsync(early)).RecipientPhone);
+
+        var rejected = await PendingOrderInAsync(customer, owner, bakery);
+        Assert.Equal(OrderWriteOutcome.Saved, (await Store.DecideAsync(owner, bakery, rejected, "reject", "Kín lịch", Ct)).Outcome);
+        Assert.Equal((null, null), ((await ForBakeryAsync(rejected)).RecipientName, (await ForBakeryAsync(rejected)).RecipientPhone));
+
+        Assert.Equal(OrderWriteOutcome.Saved, (await Store.DecideAsync(owner, bakery, order, "confirm", null, Ct)).Outcome);
+        var confirmed = await ForBakeryAsync(order);
+        Assert.Equal((Contact.RecipientName, Contact.RecipientPhone), (confirmed.RecipientName, confirmed.RecipientPhone));
+        await database.AdminExecuteAsync("UPDATE orders SET status='cancelled', cancelled_at=UTC_TIMESTAMP(3) WHERE id=@o", ("@o", order));
+        Assert.Equal(Contact.RecipientPhone, (await ForBakeryAsync(order)).RecipientPhone);
+
+        var request = await RequestAsync(customer, bakery);
+        var quote = await QuoteAsync(owner, bakery, request);
+        Assert.Equal(OrderWriteOutcome.ContactRequired, (await Store.AcceptAsync(customer, request, quote, new OrderContact("Người nhận", "  "), Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.ContactRequired, (await Store.AcceptAsync(customer, request, quote, new OrderContact(" ", "0901234567"), Ct)).Outcome);
+        Assert.Equal(0, await OrderCountAsync(request));
+    }
+
+    [MySqlFact]
+    public async Task Writes_are_blocked_before_call_until_the_required_migration_is_recorded_while_reads_keep_working()
     {
         var (customer, owner, bakery, _, _, order) = await PendingOrderAsync();
         var request = await RequestAsync(customer, bakery);
         var quote = await QuoteAsync(owner, bakery, request);
-        var description = (string)(await database.AdminScalarAsync("SELECT description FROM schema_migrations WHERE version = 6"))!;
+        var description = (string)(await database.AdminScalarAsync("SELECT description FROM schema_migrations WHERE version = 10"))!;
         var before = await OrderRowAsync(order);
-        await database.AdminExecuteAsync("DELETE FROM schema_migrations WHERE version = 6");
+        await database.AdminExecuteAsync("DELETE FROM schema_migrations WHERE version = 10");
         try
         {
             // Báo giá và đơn đều hợp lệ: nếu procedure được gọi thì đã tạo đơn/đổi trạng thái.
-            Assert.Equal(OrderWriteOutcome.WorkflowNotReady, (await Store.AcceptAsync(customer, request, quote, Ct)).Outcome);
+            Assert.Equal(OrderWriteOutcome.WorkflowNotReady, (await Store.AcceptAsync(customer, request, quote, Contact, Ct)).Outcome);
             Assert.Equal(OrderWriteOutcome.WorkflowNotReady, (await Store.DecideAsync(owner, bakery, order, "confirm", null, Ct)).Outcome);
             Assert.Equal(0, await OrderCountAsync(request));
             Assert.Equal(("submitted", "open"), (await StatusAsync("quotes", quote), await StatusAsync("design_requests", request)));
@@ -479,10 +524,10 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         }
         finally
         {
-            await database.AdminExecuteAsync("INSERT INTO schema_migrations (version, description) VALUES (6, @d)", ("@d", description));
+            await database.AdminExecuteAsync("INSERT INTO schema_migrations (version, description) VALUES (10, @d)", ("@d", description));
         }
 
-        Assert.Equal(OrderWriteOutcome.Saved, (await Store.AcceptAsync(customer, request, quote, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.Saved, (await Store.AcceptAsync(customer, request, quote, Contact, Ct)).Outcome);
     }
 
     [MySqlFact]

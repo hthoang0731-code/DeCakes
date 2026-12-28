@@ -1,3 +1,4 @@
+using DeCakes.Application.Accounts;
 using DeCakes.Application.Common;
 using DeCakes.Application.DesignRequests;
 using DeCakes.Domain.Orders;
@@ -18,7 +19,8 @@ public interface IOrderService
 
     Task<OrderReadResult> GetForBakeryAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken);
 
-    Task<SaveOrderResult> AcceptAsync(long customerId, long requestId, long quoteId, CancellationToken cancellationToken);
+    Task<SaveOrderResult> AcceptAsync(
+        long customerId, long requestId, long quoteId, OrderContactInput input, CancellationToken cancellationToken);
 
     Task<SaveOrderResult> DecideAsync(
         long actorUserId, long bakeryId, long orderId, OrderDecisionInput input, CancellationToken cancellationToken);
@@ -43,6 +45,9 @@ public abstract record SaveOrderResult
 
 public sealed class OrderService(IOrderStore store) : IOrderService
 {
+    private const int PhoneMinDigits = 8;
+    private const int PhoneMaxDigits = 15;
+
     public Task<ListOrdersResult> ListForCustomerAsync(
         long customerId, string? status, int? page, int? pageSize, CancellationToken cancellationToken) =>
         ListAsync(status, page, pageSize, (filter, number, size) =>
@@ -62,9 +67,15 @@ public sealed class OrderService(IOrderStore store) : IOrderService
     public Task<OrderReadResult> GetForBakeryAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken) =>
         store.FindForBakeryAsync(actorUserId, bakeryId, orderId, cancellationToken);
 
-    public async Task<SaveOrderResult> AcceptAsync(long customerId, long requestId, long quoteId, CancellationToken cancellationToken) =>
-        await ReadBackAsync(await store.AcceptAsync(customerId, requestId, quoteId, cancellationToken),
+    public async Task<SaveOrderResult> AcceptAsync(
+        long customerId, long requestId, long quoteId, OrderContactInput input, CancellationToken cancellationToken)
+    {
+        var errors = new Dictionary<string, string[]>();
+        if (NormalizeContact(input, errors) is not { } contact) return new SaveOrderResult.ValidationFailed(errors);
+
+        return await ReadBackAsync(await store.AcceptAsync(customerId, requestId, quoteId, contact, cancellationToken),
             id => store.FindForCustomerAsync(customerId, id, cancellationToken));
+    }
 
     public async Task<SaveOrderResult> DecideAsync(
         long actorUserId, long bakeryId, long orderId, OrderDecisionInput input, CancellationToken cancellationToken)
@@ -90,6 +101,22 @@ public sealed class OrderService(IOrderStore store) : IOrderService
 
         var result = await store.DecideAsync(actorUserId, bakeryId, orderId, input.Decision!, reason, cancellationToken);
         return await ReadBackAsync(result, id => store.FindForBakeryAsync(actorUserId, bakeryId, id, cancellationToken));
+    }
+
+    // Cùng quy tắc ký tự với tài khoản; thêm bắt buộc và 8–15 chữ số để tiệm gọi được.
+    private static OrderContact? NormalizeContact(OrderContactInput input, Dictionary<string, string[]> errors)
+    {
+        var rules = new Dictionary<string, string[]>();
+        var name = AccountService.NormalizeFullName(input.RecipientName, rules);
+        if (rules.Count > 0) errors["recipientName"] = [$"Tên người nhận là bắt buộc và tối đa {AccountService.FullNameMaxLength} ký tự."];
+
+        var phone = AccountService.NormalizePhone(input.RecipientPhone, "recipientPhone", errors);
+        if (phone is null || (!errors.ContainsKey("recipientPhone") && phone.Count(char.IsAsciiDigit) is < PhoneMinDigits or > PhoneMaxDigits))
+        {
+            errors["recipientPhone"] = [$"Số điện thoại là bắt buộc và phải có từ {PhoneMinDigits} đến {PhoneMaxDigits} chữ số."];
+        }
+
+        return errors.Count == 0 ? new OrderContact(name!, phone!) : null;
     }
 
     // Procedure không trả result set: đọc lại đơn theo đúng phạm vi của actor; không đọc lại được thì không coi là thành công.

@@ -8,6 +8,7 @@ public class OrderServiceTests
 {
     private static readonly DateTime Created = new(2026, 11, 1, 12, 0, 0, DateTimeKind.Utc);
     private static CancellationToken Ct => CancellationToken.None;
+    private static readonly OrderContactInput Contact = new("Người nhận", "0901234567");
 
     public static OrderDto Order(long id = 31, string status = OrderStatuses.PendingConfirmation) => new(
         id, 7, 9, 3, "Tiệm", status, 2, 2_500_000.50m, "VND", Created.AddDays(5), "20 cm", 12, "Vani", "Hoa kem", null, null,
@@ -63,12 +64,52 @@ public class OrderServiceTests
     }
 
     [Fact]
+    public async Task Accept_normalizes_the_contact()
+    {
+        var store = new Stub();
+
+        await new OrderService(store).AcceptAsync(4, 7, 9, new OrderContactInput("  Nguyễn Lan ", " +84 (90) 123-45.67 "), Ct);
+
+        Assert.Equal(new OrderContact("Nguyễn Lan", "+84 (90) 123-45.67"), store.AcceptedContact);
+        Assert.DoesNotContain("90", store.AcceptedContact!.ToString());
+        Assert.DoesNotContain("0901234567", Contact.ToString());
+        Assert.DoesNotContain("0901234567", (Order() with { RecipientPhone = "0901234567" }).ToString());
+    }
+
+    [Theory]
+    [InlineData(null, "0901234567", "recipientName")]
+    [InlineData("   ", "0901234567", "recipientName")]
+    [InlineData("Lan", null, "recipientPhone")]
+    [InlineData("Lan", "  ", "recipientPhone")]
+    [InlineData("Lan", "1234567", "recipientPhone")]              // 7 chữ số
+    [InlineData("Lan", "1234567890123456", "recipientPhone")]     // 16 chữ số
+    [InlineData("Lan", "09012345a7", "recipientPhone")]
+    [InlineData("Lan", "+84 90 123 45 67 89 01", "recipientPhone")] // quá 20 ký tự
+    public async Task Accept_rejects_a_missing_or_unusable_contact(string? name, string? phone, string field)
+    {
+        var store = new Stub();
+
+        var result = await new OrderService(store).AcceptAsync(4, 7, 9, new OrderContactInput(name, phone), Ct);
+
+        Assert.Equal([field], Assert.IsType<SaveOrderResult.ValidationFailed>(result).Errors.Keys);
+        Assert.Equal(0, store.Calls);
+    }
+
+    [Theory]
+    [InlineData("12345678")]
+    [InlineData("123456789012345")]
+    public async Task Accept_allows_eight_to_fifteen_digits(string phone)
+    {
+        Assert.IsType<SaveOrderResult.Saved>(await new OrderService(new Stub()).AcceptAsync(4, 7, 9, new OrderContactInput("Lan", phone), Ct));
+    }
+
+    [Fact]
     public async Task Accept_forwards_scope_and_reads_back_in_the_customer_scope()
     {
         using var cancellation = new CancellationTokenSource();
         var store = new Stub { Write = new OrderWriteResult(OrderWriteOutcome.Saved, 31) };
 
-        var saved = Assert.IsType<SaveOrderResult.Saved>(await new OrderService(store).AcceptAsync(4, 7, 9, cancellation.Token));
+        var saved = Assert.IsType<SaveOrderResult.Saved>(await new OrderService(store).AcceptAsync(4, 7, 9, Contact, cancellation.Token));
 
         Assert.Equal(31, saved.Order.Id);
         Assert.Equal("accept:4:7:9", store.WriteScope);
@@ -148,7 +189,7 @@ public class OrderServiceTests
 
         Assert.Equal(outcome, Assert.IsType<SaveOrderResult.Rejected>(
             await service.DecideAsync(4, 3, 31, new OrderDecisionInput("reject", "Hết hàng"), Ct)).Reason);
-        Assert.Equal(outcome, Assert.IsType<SaveOrderResult.Rejected>(await service.AcceptAsync(4, 7, 9, Ct)).Reason);
+        Assert.Equal(outcome, Assert.IsType<SaveOrderResult.Rejected>(await service.AcceptAsync(4, 7, 9, Contact, Ct)).Reason);
         Assert.Equal(0, store.Reads);
     }
 
@@ -156,7 +197,7 @@ public class OrderServiceTests
     public async Task Missing_id_or_unreadable_order_is_not_reported_as_success()
     {
         var missing = new Stub { Write = new OrderWriteResult(OrderWriteOutcome.Saved) };
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new OrderService(missing).AcceptAsync(4, 7, 9, Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new OrderService(missing).AcceptAsync(4, 7, 9, Contact, Ct));
 
         var hidden = new Stub { Write = new OrderWriteResult(OrderWriteOutcome.Saved, 31), Read = OrderReadOutcome.OrderNotFound };
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -167,7 +208,7 @@ public class OrderServiceTests
     public async Task Store_failures_propagate()
     {
         var store = new Stub { Throw = true };
-        await Assert.ThrowsAsync<TimeoutException>(() => new OrderService(store).AcceptAsync(4, 7, 9, Ct));
+        await Assert.ThrowsAsync<TimeoutException>(() => new OrderService(store).AcceptAsync(4, 7, 9, Contact, Ct));
     }
 
     private sealed class Stub : IOrderStore
@@ -177,6 +218,7 @@ public class OrderServiceTests
         public bool Throw { get; init; }
         public int Calls { get; private set; }
         public int Reads { get; private set; }
+        public OrderContact? AcceptedContact { get; private set; }
         public string? WriteScope { get; private set; }
         public string? ReadScope { get; private set; }
         public string? ListScope { get; private set; }
@@ -210,8 +252,11 @@ public class OrderServiceTests
             return Task.FromResult(new OrderListResult(OrderReadOutcome.Found, new PagedResult<OrderDto>([Order()], page, pageSize, 1)));
         }
 
-        public Task<OrderWriteResult> AcceptAsync(long customerId, long requestId, long quoteId, CancellationToken cancellationToken) =>
-            Record($"accept:{customerId}:{requestId}:{quoteId}", cancellationToken);
+        public Task<OrderWriteResult> AcceptAsync(long customerId, long requestId, long quoteId, OrderContact contact, CancellationToken cancellationToken)
+        {
+            AcceptedContact = contact;
+            return Record($"accept:{customerId}:{requestId}:{quoteId}", cancellationToken);
+        }
 
         public Task<OrderWriteResult> DecideAsync(long actorUserId, long bakeryId, long orderId, string decision, string? reason, CancellationToken cancellationToken)
         {
