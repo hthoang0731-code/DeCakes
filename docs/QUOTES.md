@@ -13,7 +13,7 @@ Ngày 01/11/2026, nhánh `feature/quotes`. Đây là phần triển khai tiếp 
 
 Danh sách nhận `status`, `page`, `pageSize`: mặc định trang 1/cỡ 20, tối đa 100. Trạng thái cho phép là submitted, superseded, withdrawn, accepted, not_selected. Không có trạng thái lưu `expired`. Tham số sai trả 400 trước khi truy vấn. Kết quả `{ items, page, pageSize, totalCount }`, sắp xếp created_at DESC, id DESC; không truyền status thì trả mọi phiên bản, kể cả hết hạn và đã rút.
 
-Mỗi phiên bản gồm id, requestId, bakeryId, bakeryName, revisionNo, status, price, currency, sizeDescription, servings, flavor, decorationDescription, inscriptionText, note, estimatedPickupAt, validUntil, designAssetId, withdrawnAt, createdAt, updatedAt, isCurrent, isExpired. Không trả id người tạo, thông tin tài khoản khách hoặc URL ảnh riêng tư.
+Mỗi phiên bản gồm id, requestId, bakeryId, bakeryName, revisionNo, status, price, currency, sizeDescription, servings, flavor, decorationDescription, inscriptionText, note, estimatedPickupAt, validUntil, designAssetId, withdrawnAt, withdrawReason, createdAt, updatedAt, isCurrent, isExpired. Không trả id người tạo, thông tin tài khoản khách hoặc URL ảnh riêng tư.
 
 - `isCurrent`: status submitted hoặc accepted, khớp current_slot trong schema.
 - `isExpired`: validUntil <= thời điểm đánh giá của service qua TimeProvider, một thời điểm chung cho toàn bộ trang. Không tự ghi trạng thái hoặc cập nhật database khi đọc.
@@ -45,7 +45,7 @@ Chọn báo giá tạo đơn thuộc Orders, xem [ORDERS](ORDERS.md) (02/11/2026
 | --- | --- | --- |
 | `POST /api/bakery-workspace/bakeries/{bakeryId}/requests/{requestId}/quotes` | `sp_create_quote` | 201, `Location` tới `.../quotes/{id}`, body là phiên bản vừa tạo |
 | `POST .../quotes/{quoteId}/revisions` | `sp_revise_quote` | 201, `Location` tới phiên bản **mới** (id mới); phiên bản cũ thành `superseded` |
-| `POST .../quotes/{quoteId}/withdraw` | `sp_withdraw_quote` | 200, body là phiên bản đã rút (`withdrawn`, `withdrawnAt`) |
+| `POST .../quotes/{quoteId}/withdraw` | `sp_withdraw_quote` | 200, body là phiên bản đã rút (`withdrawn`, `withdrawnAt`, `withdrawReason`). Body gửi `{ reason }`, bắt buộc |
 
 Body tạo/sửa (sửa gửi toàn bộ nội dung mới): `{ price, sizeDescription?, servings?, flavor, decorationDescription, inscriptionText?, note?, estimatedPickupAt, validUntil, designAssetId? }`. Tiền tệ luôn VND, không nhận từ client.
 
@@ -54,13 +54,15 @@ Policy `Bakery`, cookie phiên đã kiểm tra lại mỗi request, CSRF bắt b
 ### Quy tắc đã duyệt (01/11/2026)
 
 1. Tiệm **được báo giá cao hơn ngân sách và đề xuất giờ nhận khác yêu cầu**. API không so sánh hay ép giá/giờ theo yêu cầu ban đầu. Nội dung yêu cầu không bị ghi đè.
-2. Khi tạo/sửa, API **bắt buộc `now < validUntil <= estimatedPickupAt`**. `now` lấy từ `TimeProvider`. Thời gian phải là ISO 8601 có Z/offset, được đổi sang UTC, chỉ chính xác tới mili giây (DATETIME(3)); sai thì bị từ chối, không tự sửa hoặc làm tròn. Procedure kiểm tra lại `validUntil > now` và `estimatedPickupAt > now` bằng giờ database sau khi giữ khóa (`QUOTE_INVALID_TIMES`).
+2. Khi tạo/sửa, API **bắt buộc `now + 2 giờ <= validUntil <= estimatedPickupAt`** (tối thiểu 2 giờ từ V009, quyết định 7.8; giao diện gợi ý sẵn 48 giờ). `now` lấy từ `TimeProvider`. Thời gian phải là ISO 8601 có Z/offset, được đổi sang UTC, chỉ chính xác tới mili giây (DATETIME(3)); sai thì bị từ chối, không tự sửa hoặc làm tròn. Procedure kiểm tra lại `validUntil > now` và `estimatedPickupAt > now` bằng giờ database sau khi giữ khóa (`QUOTE_INVALID_TIMES`), rồi hạn tối thiểu 2 giờ (`QUOTE_VALIDITY_TOO_SHORT`).
+3. **Giá là số nguyên đồng**, trọn gói cho bánh và trang trí, đã gồm phụ thu, chưa gồm phí giao (7.7). Báo giá tạo trước V009 có thể có phần lẻ: vẫn đọc và chọn được, chỉ bản tạo hoặc sửa mới phải là số nguyên.
+4. **Rút bắt buộc lý do** (7.10), tối đa 500 ký tự Unicode, khách và tiệm đều đọc được.
 
 Kiểm tra lại giờ nhận khi khách chọn báo giá thuộc phần Orders: migration đề xuất V006 kiểm tra trong `sp_accept_quote` sau khi giữ khóa (chỉ kiểm thử local, xem [ORDERS](ORDERS.md)); validation trước CALL không thay thế kiểm tra đó.
 
 ### Validation theo schema (400 ValidationProblemDetails, không gọi store)
 
-- `price`: bắt buộc, > 0, ≤ 9 999 999 999,99, tối đa 2 chữ số thập phân (DECIMAL(12,2)); không làm tròn. Số sai kiểu hoặc vượt `decimal` bị model binding trả 400.
+- `price`: bắt buộc, số nguyên > 0, ≤ 9 999 999 999; không làm tròn. Số sai kiểu hoặc vượt `decimal` bị model binding trả 400.
 - VARCHAR đếm theo **ký tự Unicode** như utf8mb4: `sizeDescription` 100, `flavor` 200 (bắt buộc), `inscriptionText` 200; một dòng, không ký tự điều khiển.
 - TEXT đếm theo **byte UTF-8**, tối đa 65 535: `decorationDescription` (bắt buộc), `note`; cho phép xuống dòng/tab.
 - Chuỗi được trim và chuẩn hóa NFC; chuỗi rỗng thành null. UTF-16 lỗi (surrogate lẻ) bị từ chối vì driver sẽ âm thầm thay bằng U+FFFD.
@@ -76,14 +78,14 @@ Kiểm tra lại giờ nhận khi khách chọn báo giá thuộc phần Orders:
 
   Lý do: revise/withdraw suy ra tiệm từ báo giá, nên một user thuộc cả tiệm A và B có thể thao tác báo giá của B qua route của A nếu không chặn. Procedure kiểm tra lại quyền thành viên dưới khóa.
 - Gọi bằng `CommandType.StoredProcedure`. OUT `p_quote_id`/`p_new_quote_id` đọc kiểu `Int64`; NULL hoặc kiểu khác ném lỗi (500), không đoán id. Sau CALL, service đọc lại phiên bản trong cùng phạm vi tiệm/yêu cầu của actor.
-- Lỗi nghiệp vụ chỉ được ánh xạ khi `SqlState = 45000` và `Message` khớp đúng allowlist **của chính procedure đó**, gồm các guard nó gọi (`QuoteProcedureErrors`). Kiểm thử đối chiếu allowlist với bản có hiệu lực: create/revise theo V008, withdraw và các guard theo install/02. Mã của procedure khác, lỗi CHECK/UNIQUE, deadlock, dữ liệu quá dài… trả 500 đã che chi tiết.
+- Lỗi nghiệp vụ chỉ được ánh xạ khi `SqlState = 45000` và `Message` khớp đúng allowlist **của chính procedure đó**, gồm các guard nó gọi (`QuoteProcedureErrors`). Kiểm thử đối chiếu allowlist với bản có hiệu lực: create/revise theo V008, withdraw và guard nội dung theo V009, các guard khác theo V005 và install/02. Mã của procedure khác, lỗi CHECK/UNIQUE, deadlock, dữ liệu quá dài… trả 500 đã che chi tiết.
 
 | Kết quả | HTTP / code |
 | --- | --- |
 | Không phải thành viên active, tiệm không tồn tại (`NOT_BAKERY_MEMBER`, `USER_NOT_*`, `BAKERY_NOT_FOUND`) | 404 `BAKERY_NOT_FOUND` |
 | Yêu cầu không tồn tại/chưa gửi đến tiệm (`REQUEST_NOT_FOUND`, `REQUEST_NOT_SENT_TO_BAKERY`) | 404 `REQUEST_NOT_FOUND` |
 | Báo giá không thuộc đúng tiệm/yêu cầu (`QUOTE_NOT_FOUND`) | 404 `QUOTE_NOT_FOUND` |
-| `INVALID_ARGUMENT`, `QUOTE_INVALID_PRICE`, `QUOTE_INVALID_TIMES` | 400 cùng mã |
+| `INVALID_ARGUMENT`, `QUOTE_INVALID_PRICE`, `QUOTE_INVALID_TIMES`, `QUOTE_VALIDITY_TOO_SHORT`, `QUOTE_WITHDRAW_REASON_REQUIRED` | 400 cùng mã |
 | `DESIGN_ASSET_NOT_FOUND`, `DESIGN_ASSET_WRONG_REQUEST`, `DESIGN_ASSET_WRONG_BAKERY` | 400 `DESIGN_ASSET_INVALID` |
 | `REQUEST_NOT_OPEN`, `REQUEST_OVERDUE` (tạo/sửa khi đã tới giờ khách muốn nhận, từ V008), `REQUEST_DECLINED_BY_BAKERY`, `QUOTE_ALREADY_EXISTS`, `QUOTE_ALREADY_ACCEPTED`, `QUOTE_NOT_CURRENT`, `BAKERY_NOT_ACTIVE`, `BAKERY_SUBSCRIPTION_INACTIVE` | 409 cùng mã |
 

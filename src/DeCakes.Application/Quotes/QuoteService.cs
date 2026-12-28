@@ -26,7 +26,7 @@ public interface IQuoteService
         long actorUserId, long bakeryId, long requestId, long quoteId, QuoteInput input, CancellationToken cancellationToken);
 
     Task<SaveQuoteResult> WithdrawAsync(
-        long actorUserId, long bakeryId, long requestId, long quoteId, CancellationToken cancellationToken);
+        long actorUserId, long bakeryId, long requestId, long quoteId, WithdrawQuoteInput input, CancellationToken cancellationToken);
 }
 
 public abstract record ListQuotesResult
@@ -78,9 +78,19 @@ public sealed class QuoteService(IQuoteStore store, TimeProvider timeProvider) :
             store.ReviseAsync(actorUserId, bakeryId, requestId, quoteId, values, cancellationToken), cancellationToken);
 
     public async Task<SaveQuoteResult> WithdrawAsync(
-        long actorUserId, long bakeryId, long requestId, long quoteId, CancellationToken cancellationToken) =>
-        await ReadBackAsync(actorUserId, bakeryId, requestId,
-            await store.WithdrawAsync(actorUserId, bakeryId, requestId, quoteId, cancellationToken), cancellationToken);
+        long actorUserId, long bakeryId, long requestId, long quoteId, WithdrawQuoteInput input, CancellationToken cancellationToken)
+    {
+        var errors = new Dictionary<string, string[]>();
+        var reason = ReasonText.Normalize(input.Reason, errors);
+        if (reason is null)
+        {
+            errors.TryAdd("reason", ["Lý do rút báo giá là bắt buộc."]);
+            return new SaveQuoteResult.ValidationFailed(errors);
+        }
+
+        return await ReadBackAsync(actorUserId, bakeryId, requestId,
+            await store.WithdrawAsync(actorUserId, bakeryId, requestId, quoteId, reason, cancellationToken), cancellationToken);
+    }
 
     private async Task<SaveQuoteResult> SaveAsync(
         long actorUserId, long bakeryId, long requestId, QuoteInput input, Func<QuoteValues, Task<QuoteWriteResult>> write,

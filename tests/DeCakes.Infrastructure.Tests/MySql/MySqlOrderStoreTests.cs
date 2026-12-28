@@ -33,7 +33,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
 
     private static DateTime Ms(DateTime value) => new(value.Ticks - value.Ticks % TimeSpan.TicksPerMillisecond, DateTimeKind.Utc);
 
-    private static QuoteValues Values(decimal price = 1_500_000.50m, long? asset = null) =>
+    private static QuoteValues Values(decimal price = 1_500_000m, long? asset = null) =>
         new(price, "22 cm", 14, "Socola 🍫", "Hoa kem\nMàu hồng", "Chúc mừng", "Ghi chú của tiệm",
             Ms(DateTime.UtcNow.AddDays(12)), Ms(DateTime.UtcNow.AddDays(3)), asset);
 
@@ -150,7 +150,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
             """, ("@u", owner), ("@b", bakery), ("@r", request));
         // Giá vượt ngân sách 1 000 000 và giờ nhận khác yêu cầu: đơn chốt đúng phiên bản báo giá.
         var first = await QuoteAsync(owner, bakery, request, Values(900_000m));
-        var values = Values(9_999_999_999.99m, asset);
+        var values = Values(9_999_999_999m, asset);
         var quote = (await Quotes.ReviseAsync(owner, bakery, request, first, values, Ct)).QuoteId!.Value;
         var losing = await QuoteAsync(other, competitor, request);
 
@@ -166,7 +166,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
                 stored.InscriptionText, stored.Note),
             (order.AgreedPrice, order.AgreedPickupAt, order.AgreedSizeDescription, order.AgreedServings, order.AgreedFlavor,
                 order.AgreedDecorationDescription, order.AgreedInscriptionText, order.AgreedNote));
-        Assert.Equal((9_999_999_999.99m, values.EstimatedPickupAtUtc), (order.AgreedPrice, order.AgreedPickupAt));
+        Assert.Equal((9_999_999_999m, values.EstimatedPickupAtUtc), (order.AgreedPrice, order.AgreedPickupAt));
         Assert.Equal((asset, "design_proposal", 3L), (order.AgreedDesignAssetId!.Value, order.AgreedDesignAssetKind, order.AgreedDesignVersionNo!.Value));
         Assert.Equal("https://example.com/thiet-ke-v3.png", await database.AdminScalarAsync("SELECT agreed_design_url FROM orders WHERE id=@o", ("@o", order.Id)));
         Assert.Null(order.BakeryDecidedAt);
@@ -250,7 +250,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
 
         var withdrawnRequest = await RequestAsync(customer, bakery);
         var withdrawn = await QuoteAsync(owner, bakery, withdrawnRequest);
-        Assert.Equal(QuoteWriteOutcome.Saved, (await Quotes.WithdrawAsync(owner, bakery, withdrawnRequest, withdrawn, Ct)).Outcome);
+        Assert.Equal(QuoteWriteOutcome.Saved, (await Quotes.WithdrawAsync(owner, bakery, withdrawnRequest, withdrawn, "Đổi lịch", Ct)).Outcome);
         Assert.Equal(OrderWriteOutcome.QuoteNotAvailable, (await Store.AcceptAsync(customer, withdrawnRequest, withdrawn, Ct)).Outcome);
 
         var expiredRequest = await RequestAsync(customer, bakery);

@@ -84,6 +84,8 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 
 ## 5. `sp_guard_quote_content`
 
+> **Bản có hiệu lực (local): [V009](migrations/V009__quote_rules.sql)**, chưa áp dụng lên Aiven. So với mô tả dưới: `QUOTE_INVALID_PRICE` cả khi giá có phần lẻ; thêm `QUOTE_VALIDITY_TOO_SHORT` khi `p_valid_until < p_now + 2 giờ`.
+
 - **Vị trí**: P dòng 177-202.
 - **Chức năng**: kiểm tra nội dung báo giá.
 - **Tham số** (đều `IN`, theo thứ tự): `p_price DECIMAL(12,2)`, `p_size_description VARCHAR(100)`, `p_servings SMALLINT UNSIGNED`, `p_flavor VARCHAR(200)`, `p_decoration TEXT`, `p_estimated_pickup_at DATETIME(3)`, `p_valid_until DATETIME(3)`, `p_now DATETIME(3)`.
@@ -160,6 +162,8 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 - **Lưu ý backend**: backend phải truyền id phiên bản **hiện hành** mà giao diện đang hiển thị; nếu người dùng giữ id cũ sẽ nhận `QUOTE_NOT_CURRENT`. Procedure không kiểm tra `valid_until` của phiên bản cũ, nghĩa là sửa báo giá đã hết hạn vẫn được phép (phiên bản mới thì phải có `valid_until` trong tương lai) **[cần chốt nghiệp vụ]**. Không gọi lại tự động: lần gọi lặp sau khi đã thành công trả `QUOTE_NOT_CURRENT`.
 
 ## 9. `sp_withdraw_quote`
+
+> **Bản có hiệu lực (local): [V009](migrations/V009__quote_rules.sql)**, chưa áp dụng lên Aiven. Thêm tham số thứ ba `IN p_reason VARCHAR(500)` bắt buộc (`QUOTE_WITHDRAW_REASON_REQUIRED`, kiểm tra trước khi mở transaction) và ghi `quotes.withdraw_reason`.
 
 - **Vị trí**: P dòng 445-487.
 - **Chức năng**: tiệm rút phiên bản hiện hành (`submitted`). Cho phép cả khi tiệm không còn `active`; thành viên phải còn `active`.

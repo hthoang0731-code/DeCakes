@@ -137,6 +137,6 @@ public class QuoteReadServiceTests
             => ListForBakeryAsync(customerId, 0, requestId, status, page, pageSize, cancellationToken);
         public Task<QuoteWriteResult> CreateAsync(long actorUserId, long bakeryId, long requestId, QuoteValues values, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<QuoteWriteResult> ReviseAsync(long actorUserId, long bakeryId, long requestId, long quoteId, QuoteValues values, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<QuoteWriteResult> WithdrawAsync(long actorUserId, long bakeryId, long requestId, long quoteId, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<QuoteWriteResult> WithdrawAsync(long actorUserId, long bakeryId, long requestId, long quoteId, string reason, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }

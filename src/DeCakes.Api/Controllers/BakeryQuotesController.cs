@@ -61,10 +61,12 @@ public class BakeryQuotesController(IQuoteService quotes) : ControllerBase
 
     [HttpPost("{quoteId:long:min(1)}/withdraw")]
     [ProducesResponseType<QuoteDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> Withdraw(long bakeryId, long requestId, long quoteId, CancellationToken cancellationToken) =>
-        Written(await quotes.WithdrawAsync(ActorUserId, bakeryId, requestId, quoteId, cancellationToken), created: false);
+    public async Task<IActionResult> Withdraw(
+        long bakeryId, long requestId, long quoteId, WithdrawQuoteInput input, CancellationToken cancellationToken) =>
+        Written(await quotes.WithdrawAsync(ActorUserId, bakeryId, requestId, quoteId, input, cancellationToken), created: false);
 
     private IActionResult Written(SaveQuoteResult result, bool created) => result switch
     {
@@ -82,10 +84,14 @@ public class BakeryQuotesController(IQuoteService quotes) : ControllerBase
         QuoteWriteOutcome.RequestNotFound => Coded("REQUEST_NOT_FOUND", "Không tìm thấy yêu cầu."),
         QuoteWriteOutcome.QuoteNotFound => Coded("QUOTE_NOT_FOUND", "Không tìm thấy báo giá."),
         QuoteWriteOutcome.InvalidArgument => Coded("INVALID_ARGUMENT", "Nội dung báo giá không hợp lệ.", StatusCodes.Status400BadRequest),
-        QuoteWriteOutcome.InvalidPrice => Coded("QUOTE_INVALID_PRICE", "Giá báo phải lớn hơn 0.", StatusCodes.Status400BadRequest),
+        QuoteWriteOutcome.InvalidPrice => Coded("QUOTE_INVALID_PRICE", "Giá báo phải là số nguyên đồng lớn hơn 0.", StatusCodes.Status400BadRequest),
         // Procedure so với giờ database sau khi giữ khóa; có thể khác giờ API trong vài mili giây.
         QuoteWriteOutcome.InvalidTimes => Coded("QUOTE_INVALID_TIMES",
             "Hạn báo giá và thời gian nhận bánh phải ở tương lai.", StatusCodes.Status400BadRequest),
+        QuoteWriteOutcome.ValidityTooShort => Coded("QUOTE_VALIDITY_TOO_SHORT",
+            "Hạn báo giá phải cách hiện tại ít nhất 2 giờ.", StatusCodes.Status400BadRequest),
+        QuoteWriteOutcome.WithdrawReasonRequired => Coded("QUOTE_WITHDRAW_REASON_REQUIRED",
+            "Lý do rút báo giá là bắt buộc.", StatusCodes.Status400BadRequest),
         QuoteWriteOutcome.DesignAssetInvalid => Coded("DESIGN_ASSET_INVALID",
             "Ảnh thiết kế không thuộc yêu cầu này hoặc tiệm không được dùng.", StatusCodes.Status400BadRequest),
         QuoteWriteOutcome.RequestNotOpen => CodedConflict("REQUEST_NOT_OPEN", "Yêu cầu không còn nhận báo giá."),

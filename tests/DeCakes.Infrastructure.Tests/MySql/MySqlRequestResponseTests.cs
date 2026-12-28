@@ -137,7 +137,7 @@ public class MySqlRequestResponseTests(MySqlTestDatabase database)
         var s = await SceneAsync();
         var quote = await QuoteAsync(s);
         Assert.Equal(RespondRequestOutcome.QuoteMustBeWithdrawn, await Workspace.DeclineAsync(s.Owner, s.Bakery, s.Request, "Bận", Ct));
-        Assert.Equal(QuoteWriteOutcome.Saved, (await Quotes.WithdrawAsync(s.Owner, s.Bakery, s.Request, quote, Ct)).Outcome);
+        Assert.Equal(QuoteWriteOutcome.Saved, (await Quotes.WithdrawAsync(s.Owner, s.Bakery, s.Request, quote, "Đổi lịch", Ct)).Outcome);
 
         // Hết gói và bị đình chỉ vẫn từ chối được để khách không phải chờ.
         await database.AdminExecuteAsync("UPDATE bakeries SET profile_status = 'suspended' WHERE id = @b", ("@b", s.Bakery));
@@ -211,7 +211,7 @@ public class MySqlRequestResponseTests(MySqlTestDatabase database)
             (await Quotes.ReviseAsync(withdrawn.Owner, withdrawn.Bakery, withdrawn.Request, withdrawnQuote, QuoteContent(), Ct)).Outcome);
         Assert.Equal("submitted", await StatusAsync("quotes", withdrawnQuote));
         Assert.Equal(QuoteWriteOutcome.Saved,
-            (await Quotes.WithdrawAsync(withdrawn.Owner, withdrawn.Bakery, withdrawn.Request, withdrawnQuote, Ct)).Outcome);
+            (await Quotes.WithdrawAsync(withdrawn.Owner, withdrawn.Bakery, withdrawn.Request, withdrawnQuote, "Đổi lịch", Ct)).Outcome);
         Assert.Equal(QuoteWriteOutcome.RequestOverdue,
             (await Quotes.CreateAsync(withdrawn.Owner, withdrawn.Bakery, withdrawn.Request, QuoteContent(), Ct)).Outcome);
 

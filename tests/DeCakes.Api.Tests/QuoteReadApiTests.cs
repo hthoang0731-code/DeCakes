@@ -73,7 +73,7 @@ public class QuoteReadApiTests
         var data = document.RootElement;
         var fields = new[] { "id", "requestId", "bakeryId", "bakeryName", "revisionNo", "status", "price", "currency",
             "sizeDescription", "servings", "flavor", "decorationDescription", "inscriptionText", "note",
-            "estimatedPickupAt", "validUntil", "designAssetId", "withdrawnAt", "createdAt", "updatedAt", "isCurrent", "isExpired" };
+            "estimatedPickupAt", "validUntil", "designAssetId", "withdrawnAt", "withdrawReason", "createdAt", "updatedAt", "isCurrent", "isExpired" };
         Assert.Equal(fields.Order(), data.EnumerateObject().Select(property => property.Name).Order());
         Assert.Equal(680_000m, data.GetProperty("price").GetDecimal());
         Assert.True(data.GetProperty("isCurrent").GetBoolean());
@@ -159,6 +159,6 @@ public class QuoteReadApiTests
             => ListForBakeryAsync(customerId, 0, requestId, status, page, pageSize, cancellationToken);
         public Task<QuoteWriteResult> CreateAsync(long actorUserId, long bakeryId, long requestId, QuoteValues values, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<QuoteWriteResult> ReviseAsync(long actorUserId, long bakeryId, long requestId, long quoteId, QuoteValues values, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<QuoteWriteResult> WithdrawAsync(long actorUserId, long bakeryId, long requestId, long quoteId, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<QuoteWriteResult> WithdrawAsync(long actorUserId, long bakeryId, long requestId, long quoteId, string reason, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }

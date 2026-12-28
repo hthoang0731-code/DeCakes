@@ -16,10 +16,12 @@ public class QuoteWriteApiTests
     private const string Withdraw = Base + "/9/withdraw";
     private const string Password = "mat-khau-kiem-thu-ghi-bao-gia";
 
+    private static readonly object Reason = new { reason = "  Đổi lịch " };
+
     // Thời gian TestApp: 2026-10-15T08:00Z. Giá vượt ngân sách và giờ nhận khác yêu cầu vẫn hợp lệ.
     private static object Body(object? price = null, string validUntil = "2026-10-20T00:00:00Z", object? servings = null) => new
     {
-        price = price ?? 2_500_000.50m,
+        price = price ?? 2_500_000m,
         sizeDescription = "20 cm",
         servings = servings ?? 12,
         flavor = "Vani",
@@ -62,7 +64,7 @@ public class QuoteWriteApiTests
     {
         var store = new QuoteStore();
         using var app = App(store);
-        var body = hasBody ? Body() : null;
+        var body = hasBody ? Body() : Reason;
 
         using (var anonymous = app.CreateApiClient())
         {
@@ -98,7 +100,7 @@ public class QuoteWriteApiTests
         Assert.True(document.RootElement.GetProperty("isCurrent").GetBoolean());
         Assert.Equal(("create", userId, 3L, 7L, 0L), store.WriteScope);
         Assert.Equal((userId, 3L, 7L, 21L), store.ReadScope);
-        Assert.Equal(2_500_000.50m, store.Values!.Price);
+        Assert.Equal(2_500_000m, store.Values!.Price);
         Assert.Equal(new DateTime(2026, 10, 25, 2, 30, 0, 250, DateTimeKind.Utc), store.Values.EstimatedPickupAtUtc);
     }
 
@@ -116,13 +118,13 @@ public class QuoteWriteApiTests
 
         store.Write = new QuoteWriteResult(QuoteWriteOutcome.Saved, 9);
         store.Status = QuoteStatuses.Withdrawn;
-        var withdrawn = await PostAsync(client, Withdraw, null);
+        var withdrawn = await PostAsync(client, Withdraw, Reason);
         Assert.Equal(HttpStatusCode.OK, withdrawn.StatusCode);
         Assert.Null(withdrawn.Headers.Location);
         using var document = JsonDocument.Parse(await withdrawn.Content.ReadAsStringAsync());
         Assert.Equal("withdrawn", document.RootElement.GetProperty("status").GetString());
         Assert.False(document.RootElement.GetProperty("isCurrent").GetBoolean());
-        Assert.Equal(("withdraw", userId, 3L, 7L, 9L), store.WriteScope);
+        Assert.Equal(("withdraw:Đổi lịch", userId, 3L, 7L, 9L), store.WriteScope);
     }
 
     [Theory]
@@ -139,7 +141,7 @@ public class QuoteWriteApiTests
         var (client, _) = await SignedInAsync(app);
         var body = scenario switch
         {
-            "price-scale" => Body(price: 1.234m),
+            "price-scale" => Body(price: 680_000.5m),
             "price-overflow" => Body(price: 10_000_000_000m),
             "servings-overflow" => Body(servings: 70_000),
             "valid-until-after-pickup" => Body(validUntil: "2026-10-25T02:30:00.251Z"),
@@ -156,6 +158,24 @@ public class QuoteWriteApiTests
             Assert.True(document.RootElement.GetProperty("errors").TryGetProperty(field, out _));
         }
 
+        Assert.Equal(0, store.Writes);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("  \n ")]
+    [InlineData("a\u0000")]
+    public async Task Withdraw_requires_a_valid_reason(string? reason)
+    {
+        var store = new QuoteStore();
+        using var app = App(store);
+        var (client, _) = await SignedInAsync(app);
+
+        var response = await PostAsync(client, Withdraw, new { reason });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.True(document.RootElement.GetProperty("errors").TryGetProperty("reason", out _));
         Assert.Equal(0, store.Writes);
     }
 
@@ -178,6 +198,8 @@ public class QuoteWriteApiTests
     [InlineData(QuoteWriteOutcome.InvalidArgument, 400, "INVALID_ARGUMENT")]
     [InlineData(QuoteWriteOutcome.InvalidPrice, 400, "QUOTE_INVALID_PRICE")]
     [InlineData(QuoteWriteOutcome.InvalidTimes, 400, "QUOTE_INVALID_TIMES")]
+    [InlineData(QuoteWriteOutcome.ValidityTooShort, 400, "QUOTE_VALIDITY_TOO_SHORT")]
+    [InlineData(QuoteWriteOutcome.WithdrawReasonRequired, 400, "QUOTE_WITHDRAW_REASON_REQUIRED")]
     [InlineData(QuoteWriteOutcome.DesignAssetInvalid, 400, "DESIGN_ASSET_INVALID")]
     [InlineData(QuoteWriteOutcome.RequestNotOpen, 409, "REQUEST_NOT_OPEN")]
     [InlineData(QuoteWriteOutcome.RequestOverdue, 409, "REQUEST_OVERDUE")]
@@ -208,7 +230,7 @@ public class QuoteWriteApiTests
         using var app = App(store);
         var (client, userId) = await SignedInAsync(app);
 
-        var failure = await PostAsync(client, Withdraw, null);
+        var failure = await PostAsync(client, Withdraw, Reason);
         Assert.Equal(HttpStatusCode.InternalServerError, failure.StatusCode);
         var body = await failure.Content.ReadAsStringAsync();
         Assert.DoesNotContain("hidden-database-details", body);
@@ -245,15 +267,15 @@ public class QuoteWriteApiTests
             Record("create", actorUserId, bakeryId, requestId, 0, values);
         public Task<QuoteWriteResult> ReviseAsync(long actorUserId, long bakeryId, long requestId, long quoteId, QuoteValues values, CancellationToken cancellationToken) =>
             Record("revise", actorUserId, bakeryId, requestId, quoteId, values);
-        public Task<QuoteWriteResult> WithdrawAsync(long actorUserId, long bakeryId, long requestId, long quoteId, CancellationToken cancellationToken) =>
-            Record("withdraw", actorUserId, bakeryId, requestId, quoteId, null);
+        public Task<QuoteWriteResult> WithdrawAsync(long actorUserId, long bakeryId, long requestId, long quoteId, string reason, CancellationToken cancellationToken) =>
+            Record("withdraw:" + reason, actorUserId, bakeryId, requestId, quoteId, null);
 
         public Task<QuoteReadResult> FindForBakeryAsync(long actorUserId, long bakeryId, long requestId, long quoteId, CancellationToken cancellationToken)
         {
             Reads++;
             ReadScope = (actorUserId, bakeryId, requestId, quoteId);
             return Task.FromResult(new QuoteReadResult(QuoteReadOutcome.Found, new QuoteDto(
-                quoteId, requestId, bakeryId, "Tiệm", 1, Status, 2_500_000.50m, "VND", "20 cm", 12, "Vani", "Hoa kem", null, null,
+                quoteId, requestId, bakeryId, "Tiệm", 1, Status, 2_500_000m, "VND", "20 cm", 12, "Vani", "Hoa kem", null, null,
                 Created.AddDays(10), Created.AddDays(5), null, Status == QuoteStatuses.Withdrawn ? Created : null, Created, Created)));
         }
 

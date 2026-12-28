@@ -54,7 +54,7 @@ sealed class BakeryHarness(string directory, IServiceProvider services, MySqlTes
         {
             "create-quote" => Quote(await quotes.CreateAsync(actor, command.BakeryId, command.RequestId, command.ToInput(), CancellationToken.None)),
             "revise-quote" => Quote(await quotes.ReviseAsync(actor, command.BakeryId, command.RequestId, command.QuoteId!.Value, command.ToInput(), CancellationToken.None)),
-            "withdraw-quote" => Quote(await quotes.WithdrawAsync(actor, command.BakeryId, command.RequestId, command.QuoteId!.Value, CancellationToken.None)),
+            "withdraw-quote" => Quote(await quotes.WithdrawAsync(actor, command.BakeryId, command.RequestId, command.QuoteId!.Value, new WithdrawQuoteInput(command.Reason), CancellationToken.None)),
             "decide-order" => Order(await orders.DecideAsync(actor, command.BakeryId, command.OrderId!.Value, new OrderDecisionInput(command.Decision, command.Reason), CancellationToken.None)),
             _ => throw new InvalidOperationException("Lệnh không được hỗ trợ."),
         };

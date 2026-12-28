@@ -7,7 +7,7 @@ namespace DeCakes.Application.Quotes;
 /// <summary>
 /// Kiểm tra và chuẩn hóa nội dung báo giá theo giới hạn của bảng quotes, không làm tròn hay tự sửa dữ liệu.
 /// VARCHAR(n) của utf8mb4 đếm theo ký tự Unicode; TEXT đếm theo byte UTF-8.
-/// Thời gian: bắt buộc now &lt; validUntil &lt;= estimatedPickupAt (quy tắc đã duyệt 01/11/2026).
+/// Giá trọn gói là số nguyên đồng. Thời gian: bắt buộc now + 2 giờ &lt;= validUntil &lt;= estimatedPickupAt (quyết định 7.3, 7.7, 7.8).
 /// </summary>
 public static partial class QuoteValidator
 {
@@ -16,7 +16,8 @@ public static partial class QuoteValidator
     public const int InscriptionMaxLength = 200;        // VARCHAR(200)
     public const int TextMaxBytes = 65_535;             // TEXT: decoration_description, note
     public const int ServingsMax = ushort.MaxValue;     // SMALLINT UNSIGNED
-    public static readonly decimal PriceMax = 9_999_999_999.99m; // DECIMAL(12,2)
+    public const decimal PriceMax = 9_999_999_999m;     // số nguyên đồng trong DECIMAL(12,2)
+    public static readonly TimeSpan MinValidity = TimeSpan.FromHours(2);
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -24,10 +25,10 @@ public static partial class QuoteValidator
     {
         var errors = new Dictionary<string, string[]>();
 
-        // Không làm tròn: giá có hơn 2 chữ số thập phân bị từ chối.
-        if (input.Price is not { } price || price <= 0 || price > PriceMax || price != decimal.Round(price, 2))
+        // Không làm tròn: giá có phần lẻ bị từ chối.
+        if (input.Price is not { } price || price <= 0 || price > PriceMax || price != decimal.Truncate(price))
         {
-            errors["price"] = [$"Giá là bắt buộc, lớn hơn 0, tối đa {PriceMax.ToString("0.00", CultureInfo.InvariantCulture)} và nhiều nhất 2 chữ số thập phân."];
+            errors["price"] = [$"Giá là bắt buộc, là số nguyên đồng lớn hơn 0 và tối đa {PriceMax.ToString("0", CultureInfo.InvariantCulture)}."];
         }
 
         var size = Text(input.SizeDescription, "sizeDescription", "Mô tả kích thước", SizeDescriptionMaxLength, multiline: false, errors);
@@ -56,9 +57,9 @@ public static partial class QuoteValidator
             errors["estimatedPickupAt"] = ["Thời gian nhận bánh dự kiến phải ở tương lai."];
         }
 
-        if (validUntil is { } until && until <= now.UtcDateTime)
+        if (validUntil is { } until && until < now.UtcDateTime + MinValidity)
         {
-            errors["validUntil"] = ["Hạn báo giá phải ở tương lai."];
+            errors["validUntil"] = ["Hạn báo giá phải cách hiện tại ít nhất 2 giờ."];
         }
         else if (validUntil is { } limit && pickupAt is { } pickup && limit > pickup)
         {

@@ -181,6 +181,19 @@ public class ScriptAndErrorMappingTests
         Assert.False(File.Exists(Path.Combine(RepoRoot(), SchemaScript.RequestResponsesMigrationFile.Replace(".sql", ".grants.sql", StringComparison.Ordinal))));
     }
 
+    [Fact]
+    public void Quote_rules_migration_is_loadable_needs_no_grants_and_records_version_nine_last()
+    {
+        var statements = SqlScriptSplitter.Split(SchemaScript.LoadSanitized(SchemaScript.QuoteRulesMigrationFile)).Select(CodeOf).ToList();
+
+        Assert.Equal("CALL tmp_v009_precheck()", statements.Single(s => s.StartsWith("CALL ", StringComparison.Ordinal)));
+        Assert.Equal(["sp_guard_quote_content", "sp_withdraw_quote"], statements
+            .Where(s => s.StartsWith("CREATE PROCEDURE sp_", StringComparison.Ordinal))
+            .Select(s => s["CREATE PROCEDURE ".Length..s.IndexOf('(')]));
+        Assert.StartsWith("INSERT INTO schema_migrations (version, description)\nVALUES (9,", statements[^1].ReplaceLineEndings("\n"));
+        Assert.False(File.Exists(Path.Combine(RepoRoot(), SchemaScript.QuoteRulesMigrationFile.Replace(".sql", ".grants.sql", StringComparison.Ordinal))));
+    }
+
     /// <summary>Mã SIGNAL của procedure và các guard nó gọi, theo bản có hiệu lực: migration mới nhất tạo lại khối đó, cuối cùng là install/02.</summary>
     private static HashSet<string> EffectiveSignals(string procedure)
     {

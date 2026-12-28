@@ -5,8 +5,8 @@ namespace DeCakes.Infrastructure.Quotes;
 /// <summary>
 /// Allowlist mã SIGNAL (SQLSTATE 45000, MESSAGE_TEXT) riêng cho từng procedure ghi báo giá, gồm các guard mà procedure đó gọi.
 /// Mã ngoài danh sách của đúng procedure (kể cả mã của procedure khác) không được ánh xạ và lan ra thành lỗi 500 đã che.
-/// Nguồn có hiệu lực: migrations/V008__request_responses.sql (sp_create_quote, sp_revise_quote), V005 (sp_guard_bakery_entitled)
-/// và install/02 (sp_withdraw_quote, các guard khác).
+/// Nguồn có hiệu lực: migrations/V008__request_responses.sql (sp_create_quote, sp_revise_quote), V009 (sp_withdraw_quote,
+/// sp_guard_quote_content), V005 (sp_guard_bakery_entitled) và install/02 (các guard khác).
 /// </summary>
 internal static class QuoteProcedureErrors
 {
@@ -32,6 +32,7 @@ internal static class QuoteProcedureErrors
         ["BAKERY_SUBSCRIPTION_INACTIVE"] = QuoteWriteOutcome.BakerySubscriptionInactive,
         ["QUOTE_INVALID_PRICE"] = QuoteWriteOutcome.InvalidPrice,
         ["QUOTE_INVALID_TIMES"] = QuoteWriteOutcome.InvalidTimes,
+        ["QUOTE_VALIDITY_TOO_SHORT"] = QuoteWriteOutcome.ValidityTooShort,
         ["REQUEST_OVERDUE"] = QuoteWriteOutcome.RequestOverdue,
     };
 
@@ -55,6 +56,7 @@ internal static class QuoteProcedureErrors
     // Rút không gọi guard tiệm/gói/nội dung: vẫn rút được khi tiệm suspended hoặc hết hạn gói.
     public static readonly IReadOnlyDictionary<string, QuoteWriteOutcome> Withdraw = Merge(Member, new(), new()
     {
+        ["QUOTE_WITHDRAW_REASON_REQUIRED"] = QuoteWriteOutcome.WithdrawReasonRequired,
         ["QUOTE_NOT_FOUND"] = QuoteWriteOutcome.QuoteNotFound,
         ["QUOTE_ALREADY_ACCEPTED"] = QuoteWriteOutcome.QuoteAlreadyAccepted,
         ["QUOTE_NOT_CURRENT"] = QuoteWriteOutcome.QuoteNotCurrent,

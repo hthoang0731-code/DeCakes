@@ -26,7 +26,7 @@ public class MySqlQuoteWriteStoreTests(MySqlTestDatabase database)
     private static DateTime Ms(DateTime value) => new(value.Ticks - value.Ticks % TimeSpan.TicksPerMillisecond, DateTimeKind.Utc);
 
     private static QuoteValues Values(
-        decimal price = 680_000.50m, DateTime? validUntil = null, string? note = null, long? asset = null) =>
+        decimal price = 680_000m, DateTime? validUntil = null, string? note = null, long? asset = null) =>
         new(price, "20 cm", 10, "Vani", "Hoa 🌷", null, note,
             Ms(DateTime.UtcNow.AddDays(10)), validUntil ?? Ms(DateTime.UtcNow.AddDays(2)), asset);
 
@@ -81,7 +81,7 @@ public class MySqlQuoteWriteStoreTests(MySqlTestDatabase database)
         var bakery = await BakeryAsync(owner);
         var request = await RequestAsync(customer, bakery);
         var pickup = Ms(DateTime.UtcNow.AddDays(12));
-        var values = new QuoteValues(9_999_999_999.99m, null, 65_535, string.Concat(Enumerable.Repeat("🎂", 200)),
+        var values = new QuoteValues(9_999_999_999m, null, 65_535, string.Concat(Enumerable.Repeat("🎂", 200)),
             new string('ệ', 21_845), "Chúc mừng 🎉", "Ghi chú\r\n\tdòng 2", pickup, pickup, null);
 
         var id = await SavedAsync(Store.CreateAsync(owner, bakery, request, values, Ct));
@@ -114,8 +114,8 @@ public class MySqlQuoteWriteStoreTests(MySqlTestDatabase database)
 
         // Procedure suy ra tiệm từ báo giá và ownerA cũng là thành viên B: chỉ chốt route mới chặn được.
         Assert.Equal(QuoteWriteOutcome.QuoteNotFound, (await Store.ReviseAsync(ownerA, bakeryA, request, quoteB, Values(), Ct)).Outcome);
-        Assert.Equal(QuoteWriteOutcome.QuoteNotFound, (await Store.WithdrawAsync(ownerA, bakeryA, request, quoteB, Ct)).Outcome);
-        Assert.Equal(QuoteWriteOutcome.QuoteNotFound, (await Store.WithdrawAsync(ownerA, bakeryB, onlyB, quoteB, Ct)).Outcome);
+        Assert.Equal(QuoteWriteOutcome.QuoteNotFound, (await Store.WithdrawAsync(ownerA, bakeryA, request, quoteB, "Đổi lịch", Ct)).Outcome);
+        Assert.Equal(QuoteWriteOutcome.QuoteNotFound, (await Store.WithdrawAsync(ownerA, bakeryB, onlyB, quoteB, "Đổi lịch", Ct)).Outcome);
         Assert.Equal(QuoteWriteOutcome.RequestNotFound, (await Store.CreateAsync(ownerA, bakeryA, onlyB, Values(), Ct)).Outcome);
         Assert.Equal(QuoteWriteOutcome.BakeryNotFound, (await Store.CreateAsync(ownerB, bakeryA, request, Values(), Ct)).Outcome);
         Assert.Equal(before, await SnapshotAsync(quoteB));
@@ -124,7 +124,7 @@ public class MySqlQuoteWriteStoreTests(MySqlTestDatabase database)
         Assert.Equal(0, await CountAsync(onlyB, bakeryA));
 
         // Đúng route tiệm B thì thành viên staff của B được rút.
-        Assert.Equal(quoteB, await SavedAsync(Store.WithdrawAsync(ownerA, bakeryB, request, quoteB, Ct)));
+        Assert.Equal(quoteB, await SavedAsync(Store.WithdrawAsync(ownerA, bakeryB, request, quoteB, "Đổi lịch", Ct)));
     }
 
     [MySqlFact]
@@ -140,11 +140,11 @@ public class MySqlQuoteWriteStoreTests(MySqlTestDatabase database)
         var revised = await SavedAsync(Store.ReviseAsync(owner, bakery, request, quote, Values(700_000m), Ct));
 
         await database.AdminExecuteAsync("UPDATE bakery_members SET status='removed' WHERE bakery_id=@b AND user_id=@u", ("@b", bakery), ("@u", staff));
-        Assert.Equal(QuoteWriteOutcome.BakeryNotFound, (await Store.WithdrawAsync(staff, bakery, request, revised, Ct)).Outcome);
+        Assert.Equal(QuoteWriteOutcome.BakeryNotFound, (await Store.WithdrawAsync(staff, bakery, request, revised, "Đổi lịch", Ct)).Outcome);
         await database.AdminExecuteAsync("UPDATE users SET status='disabled' WHERE id=@u", ("@u", owner));
         Assert.Equal(QuoteWriteOutcome.BakeryNotFound, (await Store.ReviseAsync(owner, bakery, request, revised, Values(), Ct)).Outcome);
         await database.AdminExecuteAsync("UPDATE users SET status='active', system_role='customer' WHERE id=@u", ("@u", owner));
-        Assert.Equal(QuoteWriteOutcome.BakeryNotFound, (await Store.WithdrawAsync(owner, bakery, request, revised, Ct)).Outcome);
+        Assert.Equal(QuoteWriteOutcome.BakeryNotFound, (await Store.WithdrawAsync(owner, bakery, request, revised, "Đổi lịch", Ct)).Outcome);
         Assert.Equal("submitted", (await SnapshotAsync(revised)).Status);
         Assert.Equal(2, await CountAsync(request, bakery));
     }
@@ -183,15 +183,33 @@ public class MySqlQuoteWriteStoreTests(MySqlTestDatabase database)
         var quote = await SavedAsync(Store.CreateAsync(owner, bakery, request, Values(), Ct));
         var before = await SnapshotAsync(quote);
 
-        Assert.Equal(quote, await SavedAsync(Store.WithdrawAsync(owner, bakery, request, quote, Ct)));
+        Assert.Equal(quote, await SavedAsync(Store.WithdrawAsync(owner, bakery, request, quote, "Đổi lịch", Ct)));
 
         Assert.Equal(("withdrawn", before.Content), await SnapshotAsync(quote));
         Assert.NotNull((await Store.FindForBakeryAsync(owner, bakery, request, quote, Ct)).Quote!.WithdrawnAt);
         Assert.Equal("quoted", await RequestBakeryStatusAsync(request, bakery));
-        Assert.Equal(QuoteWriteOutcome.QuoteNotCurrent, (await Store.WithdrawAsync(owner, bakery, request, quote, Ct)).Outcome);
+        Assert.Equal(QuoteWriteOutcome.QuoteNotCurrent, (await Store.WithdrawAsync(owner, bakery, request, quote, "Đổi lịch", Ct)).Outcome);
         Assert.Equal(QuoteWriteOutcome.QuoteNotCurrent, (await Store.ReviseAsync(owner, bakery, request, quote, Values(), Ct)).Outcome);
         var again = await SavedAsync(Store.CreateAsync(owner, bakery, request, Values(), Ct));
         Assert.Equal(2L, (await Store.FindForBakeryAsync(owner, bakery, request, again, Ct)).Quote!.RevisionNo);
+    }
+
+    [MySqlFact]
+    public async Task Old_fractional_quote_stays_readable_and_withdrawable_and_withdraw_stores_the_reason()
+    {
+        var customer = await UserAsync();
+        var owner = await UserAsync("bakery");
+        var bakery = await BakeryAsync(owner);
+        var request = await RequestAsync(customer, bakery);
+        var quote = await SavedAsync(Store.CreateAsync(owner, bakery, request, Values(validUntil: Ms(DateTime.UtcNow.AddMinutes(121))), Ct));
+        await database.AdminExecuteAsync("UPDATE quotes SET price=680000.50 WHERE id=@q", ("@q", quote)); // báo giá trước V009
+        Assert.Equal(680_000.50m, (await Store.FindForCustomerAsync(customer, request, quote, Ct)).Quote!.Price);
+
+        Assert.Equal(QuoteWriteOutcome.WithdrawReasonRequired, (await Store.WithdrawAsync(owner, bakery, request, quote, "  ", Ct)).Outcome);
+        Assert.Null((await Store.FindForCustomerAsync(customer, request, quote, Ct)).Quote!.WithdrawReason);
+        var reason = string.Concat(Enumerable.Repeat("🎂", 500));
+        await SavedAsync(Store.WithdrawAsync(owner, bakery, request, quote, reason, Ct));
+        Assert.Equal(reason, (await Store.FindForCustomerAsync(customer, request, quote, Ct)).Quote!.WithdrawReason);
     }
 
     [MySqlFact]
@@ -212,7 +230,7 @@ public class MySqlQuoteWriteStoreTests(MySqlTestDatabase database)
         Assert.Equal(0, await CountAsync(other, bakery));
 
         await database.AdminExecuteAsync("UPDATE bakeries SET profile_status='suspended' WHERE id=@b", ("@b", bakery));
-        Assert.Equal(quote, await SavedAsync(Store.WithdrawAsync(owner, bakery, request, quote, Ct)));
+        Assert.Equal(quote, await SavedAsync(Store.WithdrawAsync(owner, bakery, request, quote, "Đổi lịch", Ct)));
         Assert.Equal(1, await CountAsync(request, bakery));
     }
 
@@ -244,7 +262,7 @@ public class MySqlQuoteWriteStoreTests(MySqlTestDatabase database)
         }
 
         Assert.Equal(QuoteWriteOutcome.QuoteAlreadyAccepted, (await Store.ReviseAsync(owner, bakery, accepted, quote, Values(), Ct)).Outcome);
-        Assert.Equal(QuoteWriteOutcome.QuoteAlreadyAccepted, (await Store.WithdrawAsync(owner, bakery, accepted, quote, Ct)).Outcome);
+        Assert.Equal(QuoteWriteOutcome.QuoteAlreadyAccepted, (await Store.WithdrawAsync(owner, bakery, accepted, quote, "Đổi lịch", Ct)).Outcome);
 
         var suspended = await RequestAsync(customer, bakery);
         await database.AdminExecuteAsync("UPDATE bakeries SET profile_status='suspended' WHERE id=@b", ("@b", bakery));
@@ -269,6 +287,8 @@ public class MySqlQuoteWriteStoreTests(MySqlTestDatabase database)
         // Bỏ qua validator để chạm guard của procedure: hạn đã qua theo giờ database, giá không dương.
         Assert.Equal(QuoteWriteOutcome.InvalidTimes, (await Store.CreateAsync(owner, bakery, request, Values(validUntil: Ms(DateTime.UtcNow.AddMinutes(-1))), Ct)).Outcome);
         Assert.Equal(QuoteWriteOutcome.InvalidPrice, (await Store.CreateAsync(owner, bakery, request, Values(price: -1m), Ct)).Outcome);
+        Assert.Equal(QuoteWriteOutcome.InvalidPrice, (await Store.CreateAsync(owner, bakery, request, Values(price: 680_000.5m), Ct)).Outcome);
+        Assert.Equal(QuoteWriteOutcome.ValidityTooShort, (await Store.CreateAsync(owner, bakery, request, Values(validUntil: Ms(DateTime.UtcNow.AddMinutes(119))), Ct)).Outcome);
         Assert.Equal(0, await CountAsync(request, bakery));
 
         var quote = await SavedAsync(Store.CreateAsync(owner, bakery, request, Values(asset: own), Ct));

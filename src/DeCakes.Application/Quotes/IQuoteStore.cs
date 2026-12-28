@@ -30,7 +30,7 @@ public interface IQuoteStore
         long actorUserId, long bakeryId, long requestId, long quoteId, QuoteValues values, CancellationToken cancellationToken);
 
     Task<QuoteWriteResult> WithdrawAsync(
-        long actorUserId, long bakeryId, long requestId, long quoteId, CancellationToken cancellationToken);
+        long actorUserId, long bakeryId, long requestId, long quoteId, string reason, CancellationToken cancellationToken);
 }
 
 public enum QuoteReadOutcome
@@ -55,6 +55,8 @@ public enum QuoteWriteOutcome
     InvalidArgument,            // INVALID_ARGUMENT
     InvalidPrice,               // QUOTE_INVALID_PRICE
     InvalidTimes,               // QUOTE_INVALID_TIMES (so với giờ database sau khi giữ khóa)
+    ValidityTooShort,           // QUOTE_VALIDITY_TOO_SHORT (hạn dưới 2 giờ, migrations/V009)
+    WithdrawReasonRequired,     // QUOTE_WITHDRAW_REASON_REQUIRED (migrations/V009)
     DesignAssetInvalid,         // DESIGN_ASSET_NOT_FOUND, DESIGN_ASSET_WRONG_REQUEST, DESIGN_ASSET_WRONG_BAKERY
     RequestNotOpen,             // REQUEST_NOT_OPEN
     RequestOverdue,             // REQUEST_OVERDUE (migrations/V008; tạo và sửa, không áp dụng khi rút)

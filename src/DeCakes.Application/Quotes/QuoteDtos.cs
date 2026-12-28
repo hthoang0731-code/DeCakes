@@ -32,7 +32,12 @@ public sealed record QuoteDto(
 
     // Service tính theo TimeProvider khi trả response; store chỉ đọc dữ liệu gốc.
     public bool IsExpired { get; init; }
+
+    /// <summary>Lý do tiệm rút; null khi chưa rút hoặc đã rút trước khi bắt buộc lý do (V009).</summary>
+    public string? WithdrawReason { get; init; }
 }
+
+public sealed record WithdrawQuoteInput(string? Reason);
 
 /// <summary>
 /// Nội dung một phiên bản báo giá khi tạo hoặc sửa (sửa gửi toàn bộ nội dung mới). Mọi trường nullable để kiểm tra

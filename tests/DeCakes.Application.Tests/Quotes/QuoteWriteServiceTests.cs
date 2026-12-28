@@ -9,7 +9,7 @@ public class QuoteWriteServiceTests
 
     // Giá vượt mọi ngân sách thông thường và giờ nhận tùy tiệm đề xuất: validator không so với yêu cầu ban đầu.
     private static QuoteInput Valid() => new(
-        2_500_000.50m, " 20 cm ", 12, " Vani ", "Hoa kem\nMàu hồng", " Chúc mừng ", " Giao tận nơi ",
+        2_500_000m, " 20 cm ", 12, " Vani ", "Hoa kem\nMàu hồng", " Chúc mừng ", " Giao tận nơi ",
         "2026-11-10T09:30:00.123+07:00", "2026-11-05T00:00:00Z", 15);
 
     private static (QuoteValues? Values, Dictionary<string, string[]> Errors) Validate(QuoteInput input) =>
@@ -21,7 +21,7 @@ public class QuoteWriteServiceTests
         var (values, errors) = Validate(Valid());
 
         Assert.Empty(errors);
-        Assert.Equal(new QuoteValues(2_500_000.50m, "20 cm", 12, "Vani", "Hoa kem\nMàu hồng", "Chúc mừng", "Giao tận nơi",
+        Assert.Equal(new QuoteValues(2_500_000m, "20 cm", 12, "Vani", "Hoa kem\nMàu hồng", "Chúc mừng", "Giao tận nơi",
             new DateTime(2026, 11, 10, 2, 30, 0, 123, DateTimeKind.Utc), new DateTime(2026, 11, 5, 0, 0, 0, DateTimeKind.Utc), 15), values);
         Assert.Equal(DateTimeKind.Utc, values!.EstimatedPickupAtUtc.Kind);
         Assert.Equal(DateTimeKind.Utc, values.ValidUntilUtc.Kind);
@@ -32,6 +32,7 @@ public class QuoteWriteServiceTests
     [InlineData("price-zero", "price")]
     [InlineData("price-negative", "price")]
     [InlineData("price-three-decimals", "price")]
+    [InlineData("price-half-dong", "price")]
     [InlineData("price-over-decimal-12-2", "price")]
     [InlineData("no-size-or-servings", "sizeDescription")]
     [InlineData("servings-zero", "servings")]
@@ -51,6 +52,7 @@ public class QuoteWriteServiceTests
     [InlineData("pickup-sub-millisecond", "estimatedPickupAt")]
     [InlineData("pickup-in-past", "estimatedPickupAt")]
     [InlineData("valid-until-equals-now", "validUntil")]
+    [InlineData("valid-until-under-two-hours", "validUntil")]
     [InlineData("valid-until-after-pickup", "validUntil")]
     [InlineData("valid-until-date-only", "validUntil")]
     [InlineData("design-asset-zero", "designAssetId")]
@@ -63,6 +65,7 @@ public class QuoteWriteServiceTests
             "price-zero" => input with { Price = 0m },
             "price-negative" => input with { Price = -1m },
             "price-three-decimals" => input with { Price = 1.234m },
+            "price-half-dong" => input with { Price = 680_000.5m },
             "price-over-decimal-12-2" => input with { Price = 10_000_000_000m },
             "no-size-or-servings" => input with { SizeDescription = "  ", Servings = null },
             "servings-zero" => input with { Servings = 0 },
@@ -82,6 +85,7 @@ public class QuoteWriteServiceTests
             "pickup-sub-millisecond" => input with { EstimatedPickupAt = "2026-11-10T09:30:00.0001Z" },
             "pickup-in-past" => input with { EstimatedPickupAt = "2026-11-01T11:59:59Z", ValidUntil = null },
             "valid-until-equals-now" => input with { ValidUntil = "2026-11-01T19:00:00+07:00" },
+            "valid-until-under-two-hours" => input with { ValidUntil = "2026-11-01T13:59:59.999Z" },
             "valid-until-after-pickup" => input with { ValidUntil = "2026-11-10T02:30:00.124Z" },
             "valid-until-date-only" => input with { ValidUntil = "2026-11-05" },
             "design-asset-zero" => input with { DesignAssetId = 0 },
@@ -99,25 +103,25 @@ public class QuoteWriteServiceTests
     {
         var input = Valid() with
         {
-            Price = 9_999_999_999.99m,
+            Price = 9_999_999_999m,
             SizeDescription = null,
             Servings = 65_535,
             Flavor = string.Concat(Enumerable.Repeat("🎂", 200)), // 200 ký tự, 400 UTF-16 code unit
             DecorationDescription = new string('ệ', 21_845),      // đúng 65 535 byte UTF-8
             InscriptionText = new string('x', 200),
             Note = "Dòng 1\r\n\tDòng 2",
-            EstimatedPickupAt = "2026-11-01T12:00:00.001Z",
-            ValidUntil = "2026-11-01T12:00:00.001Z",              // now < validUntil == estimatedPickupAt
+            EstimatedPickupAt = "2026-11-01T14:00:00Z",
+            ValidUntil = "2026-11-01T14:00:00Z",                  // now + 2 giờ == validUntil == estimatedPickupAt
             DesignAssetId = null,
         };
 
         var (values, errors) = Validate(input);
 
         Assert.Empty(errors);
-        Assert.Equal(9_999_999_999.99m, values!.Price);
+        Assert.Equal(9_999_999_999m, values!.Price);
         Assert.Null(values.SizeDescription);
         Assert.Equal(values.EstimatedPickupAtUtc, values.ValidUntilUtc);
-        Assert.Equal(1.23m, Validate(Valid() with { Price = 1.230m }).Values!.Price);
+        Assert.Equal(680_000m, Validate(Valid() with { Price = 680_000.00m }).Values!.Price);
     }
 
     [Fact]
@@ -128,6 +132,8 @@ public class QuoteWriteServiceTests
 
         Assert.IsType<SaveQuoteResult.ValidationFailed>(await service.CreateAsync(4, 3, 7, Valid() with { Price = 0m }, CancellationToken.None));
         Assert.IsType<SaveQuoteResult.ValidationFailed>(await service.ReviseAsync(4, 3, 7, 9, Valid() with { ValidUntil = null }, CancellationToken.None));
+        var withdraw = Assert.IsType<SaveQuoteResult.ValidationFailed>(await service.WithdrawAsync(4, 3, 7, 9, new WithdrawQuoteInput(" "), CancellationToken.None));
+        Assert.Equal(["reason"], withdraw.Errors.Keys);
         Assert.Equal(0, store.Writes);
         Assert.Equal(0, store.Reads);
     }
@@ -160,8 +166,8 @@ public class QuoteWriteServiceTests
 
         store.Write = new QuoteWriteResult(QuoteWriteOutcome.Saved, 9);
         store.Status = QuoteStatuses.Withdrawn;
-        var withdrawn = Assert.IsType<SaveQuoteResult.Saved>(await service.WithdrawAsync(4, 3, 7, 9, CancellationToken.None));
-        Assert.Equal(("withdraw", 4L, 3L, 7L, 9L), store.WriteScope);
+        var withdrawn = Assert.IsType<SaveQuoteResult.Saved>(await service.WithdrawAsync(4, 3, 7, 9, new WithdrawQuoteInput(" Đổi lịch "), CancellationToken.None));
+        Assert.Equal(("withdraw:Đổi lịch", 4L, 3L, 7L, 9L), store.WriteScope);
         Assert.Equal((QuoteStatuses.Withdrawn, false), (withdrawn.Quote.Status, withdrawn.Quote.IsCurrent));
     }
 
@@ -175,7 +181,7 @@ public class QuoteWriteServiceTests
         var service = new QuoteService(store, new Clock(Now));
 
         Assert.Equal(outcome, Assert.IsType<SaveQuoteResult.Rejected>(await service.ReviseAsync(4, 3, 7, 9, Valid(), CancellationToken.None)).Reason);
-        Assert.Equal(outcome, Assert.IsType<SaveQuoteResult.Rejected>(await service.WithdrawAsync(4, 3, 7, 9, CancellationToken.None)).Reason);
+        Assert.Equal(outcome, Assert.IsType<SaveQuoteResult.Rejected>(await service.WithdrawAsync(4, 3, 7, 9, new WithdrawQuoteInput(" Đổi lịch "), CancellationToken.None)).Reason);
         Assert.Equal(0, store.Reads);
     }
 
@@ -189,7 +195,7 @@ public class QuoteWriteServiceTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => new QuoteService(hidden, new Clock(Now)).CreateAsync(4, 3, 7, Valid(), CancellationToken.None));
 
         var failing = new Stub { Throw = true };
-        await Assert.ThrowsAsync<TimeoutException>(() => new QuoteService(failing, new Clock(Now)).WithdrawAsync(4, 3, 7, 9, CancellationToken.None));
+        await Assert.ThrowsAsync<TimeoutException>(() => new QuoteService(failing, new Clock(Now)).WithdrawAsync(4, 3, 7, 9, new WithdrawQuoteInput(" Đổi lịch "), CancellationToken.None));
     }
 
     private sealed class Clock(DateTimeOffset now) : TimeProvider
@@ -224,8 +230,8 @@ public class QuoteWriteServiceTests
             Record("create", actorUserId, bakeryId, requestId, 0, values, cancellationToken);
         public Task<QuoteWriteResult> ReviseAsync(long actorUserId, long bakeryId, long requestId, long quoteId, QuoteValues values, CancellationToken cancellationToken) =>
             Record("revise", actorUserId, bakeryId, requestId, quoteId, values, cancellationToken);
-        public Task<QuoteWriteResult> WithdrawAsync(long actorUserId, long bakeryId, long requestId, long quoteId, CancellationToken cancellationToken) =>
-            Record("withdraw", actorUserId, bakeryId, requestId, quoteId, null, cancellationToken);
+        public Task<QuoteWriteResult> WithdrawAsync(long actorUserId, long bakeryId, long requestId, long quoteId, string reason, CancellationToken cancellationToken) =>
+            Record("withdraw:" + reason, actorUserId, bakeryId, requestId, quoteId, null, cancellationToken);
 
         public Task<QuoteReadResult> FindForBakeryAsync(long actorUserId, long bakeryId, long requestId, long quoteId, CancellationToken cancellationToken)
         {

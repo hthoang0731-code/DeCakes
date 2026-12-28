@@ -38,7 +38,7 @@ public class MySqlQuoteReadStoreTests(MySqlTestDatabase database)
 
     private static void Content(MySqlCommand command)
     {
-        command.Parameters.Add("p_price", MySqlDbType.Decimal).Value = 680_000.50m;
+        command.Parameters.Add("p_price", MySqlDbType.Decimal).Value = 680_000m;
         command.Parameters.Add("p_size_description", MySqlDbType.VarChar).Value = "20 cm";
         command.Parameters.Add("p_servings", MySqlDbType.UInt16).Value = (ushort)10;
         command.Parameters.Add("p_flavor", MySqlDbType.VarChar).Value = "Vani";
@@ -92,7 +92,7 @@ public class MySqlQuoteReadStoreTests(MySqlTestDatabase database)
         var current = (await Store.FindForBakeryAsync(owner, bakery, request, second, Ct)).Quote!;
         Assert.Equal(("superseded", 1L, false), (old.Status, old.RevisionNo, old.IsCurrent));
         Assert.Equal(("submitted", 2L, true), (current.Status, current.RevisionNo, current.IsCurrent));
-        Assert.Equal(680_000.50m, current.Price);
+        Assert.Equal(680_000m, current.Price);
         Assert.Equal("Hoa 🌷\nMàu hồng", current.DecorationDescription);
         Assert.Null(current.InscriptionText);
         Assert.Null(current.Note);
@@ -211,7 +211,7 @@ public class MySqlQuoteReadStoreTests(MySqlTestDatabase database)
         var request = await RequestAsync(customer, bakery);
         var quote = await QuoteAsync(request, bakery, owner);
         await using (var connection = await database.Factory.OpenConnectionAsync(Ct))
-        await using (var command = new MySqlCommand("CALL sp_withdraw_quote(@q,@u)", connection))
+        await using (var command = new MySqlCommand("CALL sp_withdraw_quote(@q,@u,'Đổi lịch')", connection))
         {
             command.Parameters.AddWithValue("@q", quote);
             command.Parameters.AddWithValue("@u", owner);
@@ -222,6 +222,7 @@ public class MySqlQuoteReadStoreTests(MySqlTestDatabase database)
         var data = (await Store.FindForCustomerAsync(customer, request, quote, Ct)).Quote!;
         Assert.Equal("withdrawn", data.Status);
         Assert.NotNull(data.WithdrawnAt);
+        Assert.Equal("Đổi lịch", data.WithdrawReason);
         Assert.False(data.IsCurrent);
         await Store.FindForBakeryAsync(owner, bakery, request, quote, Ct);
         await Store.ListForCustomerAsync(customer, request, null, 1, 20, Ct);

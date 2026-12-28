@@ -281,12 +281,13 @@ Mục đích: báo giá của một tiệm cho một yêu cầu. **Mỗi dòng l
 | `status` | VARCHAR(20) | không | `'submitted'` | |
 | `current_slot` | TINYINT | có | | **Cột sinh tự động STORED**: `CASE WHEN status IN ('submitted','accepted') THEN 1 ELSE NULL END` |
 | `withdrawn_at` | DATETIME(3) | có | NULL | |
+| `withdraw_reason` | VARCHAR(500) | có | NULL | Lý do tiệm rút, khách xem được; NULL với báo giá rút trước V009 (thêm ở V009, mới có ở local) |
 | `created_at`, `updated_at` | DATETIME(3) | không | `UTC_TIMESTAMP(3)` | |
 
 - PK `pk_quotes (id)`.
 - UNIQUE: `uq_quotes_revision (design_request_id, bakery_id, revision_no)`; `uq_quotes_current (design_request_id, bakery_id, current_slot)` — vì `current_slot` NULL khi không hiệu lực và MySQL cho phép nhiều NULL trong UNIQUE, mỗi cặp yêu cầu-tiệm có tối đa một phiên bản hiện hành; `uq_quotes_id_request_bakery (id, design_request_id, bakery_id)` (đích FK ghép từ `orders`).
 - FK: `fk_quotes_request_bakery`, `fk_quotes_created_by_member`, `fk_quotes_confirmed_design`.
-- CHECK: `chk_quotes_price` (> 0); `chk_quotes_currency`; `chk_quotes_revision` (>= 1); `chk_quotes_size` (`size_description` hoặc `servings` phải có); `chk_quotes_servings`; `chk_quotes_valid_until` (`valid_until > created_at`); `chk_quotes_estimated_pickup` (`estimated_pickup_at > created_at`); `chk_quotes_status` in (`submitted`, `withdrawn`, `superseded`, `accepted`, `not_selected`); `chk_quotes_withdrawn` (`status = 'withdrawn'` khi và chỉ khi `withdrawn_at` NOT NULL).
+- CHECK: `chk_quotes_price` (> 0); `chk_quotes_currency`; `chk_quotes_revision` (>= 1); `chk_quotes_size` (`size_description` hoặc `servings` phải có); `chk_quotes_servings`; `chk_quotes_valid_until` (`valid_until > created_at`); `chk_quotes_estimated_pickup` (`estimated_pickup_at > created_at`); `chk_quotes_status` in (`submitted`, `withdrawn`, `superseded`, `accepted`, `not_selected`); `chk_quotes_withdrawn` (`status = 'withdrawn'` khi và chỉ khi `withdrawn_at` NOT NULL); `chk_quotes_withdraw_reason` (có lý do thì phải là `withdrawn`, V009).
 - Index: `ix_quotes_request_status (design_request_id, status)`, `ix_quotes_bakery_status (bakery_id, status)`.
 - "Hết hạn" **không phải trạng thái lưu**: hết hạn khi `valid_until <=` thời điểm kiểm tra; do `sp_accept_quote` kiểm tra sau khi giữ khóa.
 - Quy tắc "ảnh đề xuất phải của chính tiệm báo giá" **không** có trong FK, chỉ được kiểm tra trong procedure (`sp_guard_quote_design`).

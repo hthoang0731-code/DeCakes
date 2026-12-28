@@ -27,7 +27,7 @@ public sealed class MySqlQuoteStore(IMySqlConnectionFactory connectionFactory) :
         q.id, q.design_request_id, q.bakery_id, b.name AS bakery_name, q.revision_no, q.status,
         q.price, q.currency, q.size_description, q.servings, q.flavor, q.decoration_description,
         q.inscription_text, q.note, q.estimated_pickup_at, q.valid_until, q.confirmed_design_asset_id,
-        q.withdrawn_at, q.created_at, q.updated_at
+        q.withdrawn_at, q.withdraw_reason, q.created_at, q.updated_at
         """;
 
     private const string FromQuotes = "FROM quotes q JOIN bakeries b ON b.id = q.bakery_id";
@@ -115,7 +115,7 @@ public sealed class MySqlQuoteStore(IMySqlConnectionFactory connectionFactory) :
     }
 
     public async Task<QuoteWriteResult> WithdrawAsync(
-        long actorUserId, long bakeryId, long requestId, long quoteId, CancellationToken cancellationToken)
+        long actorUserId, long bakeryId, long requestId, long quoteId, string reason, CancellationToken cancellationToken)
     {
         await using var connection = await connectionFactory.OpenConnectionAsync(cancellationToken);
         var access = await WriteAccessAsync(connection, actorUserId, bakeryId, requestId, quoteId, cancellationToken);
@@ -124,6 +124,7 @@ public sealed class MySqlQuoteStore(IMySqlConnectionFactory connectionFactory) :
         await using var command = Procedure(connection, "sp_withdraw_quote");
         command.Parameters.Add("p_quote_id", MySqlDbType.Int64).Value = quoteId;
         command.Parameters.Add("p_actor_user_id", MySqlDbType.Int64).Value = actorUserId;
+        command.Parameters.Add("p_reason", MySqlDbType.VarChar).Value = reason;
         var result = await CallAsync(command, null, QuoteProcedureErrors.Withdraw, cancellationToken);
         return result.Outcome == QuoteWriteOutcome.Saved ? result with { QuoteId = quoteId } : result;
     }
@@ -285,7 +286,10 @@ public sealed class MySqlQuoteStore(IMySqlConnectionFactory connectionFactory) :
         NullableString(reader, "note"), reader.GetDateTime("estimated_pickup_at"), reader.GetDateTime("valid_until"),
         reader.IsDBNull(reader.GetOrdinal("confirmed_design_asset_id")) ? null : reader.GetInt64("confirmed_design_asset_id"),
         reader.IsDBNull(reader.GetOrdinal("withdrawn_at")) ? null : reader.GetDateTime("withdrawn_at"),
-        reader.GetDateTime("created_at"), reader.GetDateTime("updated_at"));
+        reader.GetDateTime("created_at"), reader.GetDateTime("updated_at"))
+    {
+        WithdrawReason = NullableString(reader, "withdraw_reason"),
+    };
 
     private static string? NullableString(MySqlDataReader reader, string name) =>
         reader.IsDBNull(reader.GetOrdinal(name)) ? null : reader.GetString(name);

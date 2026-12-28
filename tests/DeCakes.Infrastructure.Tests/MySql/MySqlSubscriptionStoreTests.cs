@@ -158,7 +158,7 @@ public class MySqlSubscriptionStoreTests(MySqlTestDatabase database)
         Assert.Null((await ProcedureAsync("sp_bakery_decide_order", null,
             ("p_order_id", pendingOrder), ("p_actor_user_id", staff), ("p_decision", "confirm"), ("p_reason", null))).Signal);
         Assert.Equal("confirmed", await database.AdminScalarAsync("SELECT status FROM orders WHERE id = @o", ("@o", pendingOrder)));
-        Assert.Null((await ProcedureAsync("sp_withdraw_quote", null, ("p_quote_id", beforeExpiry), ("p_actor_user_id", owner))).Signal);
+        Assert.Null((await ProcedureAsync("sp_withdraw_quote", null, ("p_quote_id", beforeExpiry), ("p_actor_user_id", owner), ("p_reason", "Hết nguyên liệu"))).Signal);
         // Hết hạn không khóa user, không đổi hồ sơ.
         Assert.Equal("active", await database.AdminScalarAsync("SELECT profile_status FROM bakeries WHERE id = @b", ("@b", bakery)));
         Assert.Equal("active", await database.AdminScalarAsync("SELECT status FROM users WHERE id = @u", ("@u", owner)));
