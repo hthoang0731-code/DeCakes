@@ -43,7 +43,7 @@ public interface IOrderStore
     Task<OrderWriteResult> CompleteAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken);
 
     Task<OrderWriteResult> CancelForBakeryAsync(
-        long actorUserId, long bakeryId, long orderId, string reasonCode, string? detail, CancellationToken cancellationToken);
+        long actorUserId, long bakeryId, long orderId, string reasonCode, string detail, CancellationToken cancellationToken);
 }
 
 public enum OrderReadOutcome

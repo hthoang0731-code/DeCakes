@@ -337,7 +337,7 @@ public class OrderApiTests
             (customer, CustomerOrders + "/31/report-undelivered", null, $"report:{customerId}:31"),
             (bakery, BakeryOrders + "/31/ready", null, $"ready:{actor}:3:31"),
             (bakery, BakeryOrders + "/31/complete", null, $"complete:{actor}:3:31"),
-            (bakery, BakeryOrders + "/31/cancel", new { reasonCode = "customer_no_show" }, $"bakery-cancel:{actor}:3:31:customer_no_show:"),
+            (bakery, BakeryOrders + "/31/cancel", new { reasonCode = "customer_no_show", detail = "Không tới" }, $"bakery-cancel:{actor}:3:31:customer_no_show:Không tới"),
         })
         {
             var response = await PostAsync(client, path, body);
@@ -347,7 +347,7 @@ public class OrderApiTests
         }
 
         var calls = store.Calls;
-        var invalid = await PostAsync(bakery, BakeryOrders + "/31/cancel", new { reasonCode = "not_delivered" });
+        var invalid = await PostAsync(bakery, BakeryOrders + "/31/cancel", new { reasonCode = "not_delivered", detail = "Không tới" });
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         Assert.True((await JsonAsync(invalid)).GetProperty("errors").TryGetProperty("reasonCode", out _));
         Assert.Equal(calls, store.Calls);
@@ -370,7 +370,7 @@ public class OrderApiTests
         var (client, _) = await SignedInAsync(app, role);
 
         var response = await PostAsync(client, path, path.StartsWith(BakeryOrders, StringComparison.Ordinal) && path.EndsWith("cancel", StringComparison.Ordinal)
-            ? new { reasonCode = "customer_no_show" } : new { });
+            ? new { reasonCode = "customer_no_show", detail = "Không tới" } : new { });
 
         Assert.Equal(status, (int)response.StatusCode);
         Assert.Equal(code, (await JsonAsync(response)).GetProperty("code").GetString());
@@ -477,7 +477,7 @@ public class OrderApiTests
         public Task<OrderWriteResult> CompleteAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken) =>
             Record($"complete:{actorUserId}:{bakeryId}:{orderId}");
         public Task<OrderWriteResult> CancelForBakeryAsync(
-            long actorUserId, long bakeryId, long orderId, string reasonCode, string? detail, CancellationToken cancellationToken) =>
+            long actorUserId, long bakeryId, long orderId, string reasonCode, string detail, CancellationToken cancellationToken) =>
             Record($"bakery-cancel:{actorUserId}:{bakeryId}:{orderId}:{reasonCode}:{detail}");
 
         public Task<OrderReadResult> FindForCustomerAsync(long customerId, long orderId, CancellationToken cancellationToken) =>

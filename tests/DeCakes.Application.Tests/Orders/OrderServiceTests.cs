@@ -225,16 +225,18 @@ public class OrderServiceTests
     }
 
     [Theory]
-    [InlineData(null, false, "reasonCode")]
-    [InlineData("Bakery_Unable", false, "reasonCode")]
-    [InlineData("not_delivered", false, "reasonCode")]          // mã chỉ dành cho khách
-    [InlineData("customer_changed_mind", false, "reasonCode")]
-    [InlineData("customer_request", true, "detail")]
-    public async Task Invalid_bakery_cancellations_do_not_reach_the_store(string? reasonCode, bool tooLong, string field)
+    [InlineData(null, "Hỏng lò", "reasonCode")]
+    [InlineData("Bakery_Unable", "Hỏng lò", "reasonCode")]
+    [InlineData("not_delivered", "Hỏng lò", "reasonCode")]          // mã chỉ dành cho khách
+    [InlineData("customer_changed_mind", "Hỏng lò", "reasonCode")]
+    [InlineData("customer_request", null, "detail")]
+    [InlineData("customer_request", "  ", "detail")]
+    [InlineData("customer_request", "501", "detail")]
+    public async Task Invalid_bakery_cancellations_do_not_reach_the_store(string? reasonCode, string? detail, string field)
     {
         var store = new Stub();
         var failed = Assert.IsType<SaveOrderResult.ValidationFailed>(await new OrderService(store).CancelForBakeryAsync(
-            5, 3, 31, new BakeryCancelOrderInput(reasonCode, tooLong ? new string('a', 501) : null), Ct));
+            5, 3, 31, new BakeryCancelOrderInput(reasonCode, detail == "501" ? new string('a', 501) : detail), Ct));
         Assert.Equal([field], failed.Errors.Keys);
         Assert.Equal(0, store.Calls);
     }
@@ -319,7 +321,7 @@ public class OrderServiceTests
         public Task<OrderWriteResult> CompleteAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken) =>
             Record($"complete:{actorUserId}:{bakeryId}:{orderId}", cancellationToken);
         public Task<OrderWriteResult> CancelForBakeryAsync(
-            long actorUserId, long bakeryId, long orderId, string reasonCode, string? detail, CancellationToken cancellationToken) =>
+            long actorUserId, long bakeryId, long orderId, string reasonCode, string detail, CancellationToken cancellationToken) =>
             Record($"bakery-cancel:{actorUserId}:{bakeryId}:{orderId}:{reasonCode}:{detail}", cancellationToken);
 
         public Task<OrderReadResult> FindForCustomerAsync(long customerId, long orderId, CancellationToken cancellationToken) =>

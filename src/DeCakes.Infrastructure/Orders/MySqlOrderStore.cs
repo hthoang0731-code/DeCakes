@@ -142,7 +142,7 @@ public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) :
         CallForBakeryAsync("sp_bakery_complete_order", OrderProcedureErrors.Complete, actorUserId, bakeryId, orderId, cancellationToken);
 
     public Task<OrderWriteResult> CancelForBakeryAsync(
-        long actorUserId, long bakeryId, long orderId, string reasonCode, string? detail, CancellationToken cancellationToken) =>
+        long actorUserId, long bakeryId, long orderId, string reasonCode, string detail, CancellationToken cancellationToken) =>
         CallForBakeryAsync("sp_bakery_cancel_order", OrderProcedureErrors.BakeryCancel, actorUserId, bakeryId, orderId, cancellationToken,
             ("p_reason_code", reasonCode), ("p_detail", detail));
 

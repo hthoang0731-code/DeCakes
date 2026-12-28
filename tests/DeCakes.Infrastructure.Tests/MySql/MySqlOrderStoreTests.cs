@@ -493,7 +493,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         Assert.Equal(OrderWriteOutcome.Saved, (await Store.DecideAsync(owner, bakery, order, "confirm", null, Ct)).Outcome);
         var confirmed = await ForBakeryAsync(order);
         Assert.Equal((Contact.RecipientName, Contact.RecipientPhone), (confirmed.RecipientName, confirmed.RecipientPhone));
-        Assert.Equal(OrderWriteOutcome.Saved, (await Store.CancelForBakeryAsync(owner, bakery, order, "bakery_unable", null, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.Saved, (await Store.CancelForBakeryAsync(owner, bakery, order, "bakery_unable", "Hỏng lò", Ct)).Outcome);
         Assert.Equal(Contact.RecipientPhone, (await ForBakeryAsync(order)).RecipientPhone);
 
         var request = await RequestAsync(customer, bakery);
@@ -550,7 +550,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
             ["report"] = (o => Store.ReportUndeliveredAsync(customer, o, Ct), ["confirmed", "ready"], "cancelled", OrderWriteOutcome.OrderNotInProgress),
             ["ready"] = (o => Store.MarkReadyAsync(owner, bakery, o, Ct), ["confirmed"], "ready", OrderWriteOutcome.OrderNotConfirmed),
             ["complete"] = (o => Store.CompleteAsync(owner, bakery, o, Ct), ["confirmed", "ready"], "picked_up", OrderWriteOutcome.OrderNotInProgress),
-            ["bakery-cancel"] = (o => Store.CancelForBakeryAsync(owner, bakery, o, "customer_no_show", null, Ct), ["confirmed", "ready"], "cancelled", OrderWriteOutcome.OrderNotInProgress),
+            ["bakery-cancel"] = (o => Store.CancelForBakeryAsync(owner, bakery, o, "customer_no_show", "Khách không tới", Ct), ["confirmed", "ready"], "cancelled", OrderWriteOutcome.OrderNotInProgress),
         };
 
         foreach (var status in new[] { "pending_confirmation", "confirmed", "ready", "picked_up", "rejected_by_bakery", "cancelled" })
@@ -599,6 +599,8 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         await MemberAsync(bakery2, staff);
         await SavedAsync(Store.DecideAsync(owner2, bakery2, order2, "confirm", null, Ct));
         await SavedAsync(Store.MarkReadyAsync(owner2, bakery2, order2, Ct));
+        // Bỏ qua service để chạm kiểm tra của procedure.
+        Assert.Equal(OrderWriteOutcome.InvalidArgument, (await Store.CancelForBakeryAsync(staff, bakery2, order2, "bakery_unable", "  ", Ct)).Outcome);
         await SavedAsync(Store.CancelForBakeryAsync(staff, bakery2, order2, "customer_request", "Khách gọi báo hủy", Ct));
         var cancelled = (await Store.FindForBakeryAsync(owner2, bakery2, order2, Ct)).Order!;
         Assert.Equal(("cancelled", "bakery", "customer_request", "Khách gọi báo hủy"),
@@ -606,7 +608,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         Assert.NotNull(cancelled.ReadyAt);
         Assert.Equal(staff, Convert.ToInt64(await database.AdminScalarAsync("SELECT cancelled_by_user_id FROM orders WHERE id=@o", ("@o", order2))));
         Assert.Equal("cancelled", await StatusAsync("design_requests", request2));
-        Assert.Equal(OrderWriteOutcome.InvalidArgument, (await Store.CancelForBakeryAsync(owner2, bakery2, order2, "not_delivered", null, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.InvalidArgument, (await Store.CancelForBakeryAsync(owner2, bakery2, order2, "not_delivered", "Sai mã", Ct)).Outcome);
     }
 
     [MySqlFact]
@@ -645,7 +647,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
 
         await SavedAsync(Store.DecideAsync(owner, bakery, order, "confirm", null, Ct));
         Assert.Equal((false, false), await FlagsAsync());
-        Assert.Equal(OrderWriteOutcome.OrderPickupNotReached, (await Store.CancelForBakeryAsync(owner, bakery, order, "customer_no_show", null, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.OrderPickupNotReached, (await Store.CancelForBakeryAsync(owner, bakery, order, "customer_no_show", "Khách không tới", Ct)).Outcome);
         Assert.Equal(OrderWriteOutcome.OrderReportTooEarly, (await Store.ReportUndeliveredAsync(customer, order, Ct)).Outcome);
         await PickupHoursAgoAsync(order, 23.9);
         Assert.Equal((false, false), await FlagsAsync());
@@ -660,7 +662,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         var second = await PendingOrderInAsync(customer, owner, bakery);
         await SavedAsync(Store.DecideAsync(owner, bakery, second, "confirm", null, Ct));
         await PickupHoursAgoAsync(second, 0.01);
-        await SavedAsync(Store.CancelForBakeryAsync(owner, bakery, second, "customer_no_show", null, Ct));
+        await SavedAsync(Store.CancelForBakeryAsync(owner, bakery, second, "customer_no_show", "Khách không tới", Ct));
     }
 
     [MySqlFact]
@@ -680,7 +682,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         Assert.Equal(OrderWriteOutcome.OrderNotFound, (await Store.ReportUndeliveredAsync(stranger, order, Ct)).Outcome);
         Assert.Equal(OrderWriteOutcome.OrderNotFound, (await Store.MarkReadyAsync(otherOwner, otherBakery, order, Ct)).Outcome);
         Assert.Equal(OrderWriteOutcome.OrderNotFound, (await Store.CompleteAsync(otherOwner, otherBakery, order, Ct)).Outcome);
-        Assert.Equal(OrderWriteOutcome.OrderNotFound, (await Store.CancelForBakeryAsync(otherOwner, otherBakery, order, "bakery_unable", null, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.OrderNotFound, (await Store.CancelForBakeryAsync(otherOwner, otherBakery, order, "bakery_unable", "Hỏng lò", Ct)).Outcome);
         Assert.Equal(OrderWriteOutcome.BakeryNotFound, (await Store.CompleteAsync(owner, otherBakery, order, Ct)).Outcome);
         Assert.Equal(before, await OrderRowAsync(order));
 
@@ -719,7 +721,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         }
 
         await RaceAsync(false, o => Store.DecideAsync(owner, bakery, o, "confirm", null, Ct), o => Store.CancelForCustomerAsync(customer, o, null, Ct));
-        await RaceAsync(true, o => Store.CompleteAsync(owner, bakery, o, Ct), o => Store.CancelForBakeryAsync(owner, bakery, o, "customer_no_show", null, Ct));
+        await RaceAsync(true, o => Store.CompleteAsync(owner, bakery, o, Ct), o => Store.CancelForBakeryAsync(owner, bakery, o, "customer_no_show", "Khách không tới", Ct));
         await RaceAsync(true, o => Store.CompleteAsync(owner, bakery, o, Ct), o => Store.ReportUndeliveredAsync(customer, o, Ct));
     }
 

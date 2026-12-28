@@ -78,7 +78,7 @@ public class BakeryOrdersController(IOrderService orders) : ControllerBase
     public async Task<IActionResult> Complete(long bakeryId, long orderId, CancellationToken cancellationToken) =>
         Write(await orders.CompleteAsync(ActorUserId, bakeryId, orderId, cancellationToken));
 
-    /// <summary>Hủy đơn đã xác nhận. Body <c>{ reasonCode, detail? }</c>; <c>customer_no_show</c> chỉ dùng từ giờ nhận trở đi.</summary>
+    /// <summary>Hủy đơn đã xác nhận. Body <c>{ reasonCode, detail }</c>, cả hai bắt buộc; <c>customer_no_show</c> chỉ dùng từ giờ nhận trở đi.</summary>
     [HttpPost("{orderId:long:min(1)}/cancel")]
     [ProducesResponseType<OrderDto>(StatusCodes.Status200OK)]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]

@@ -73,7 +73,7 @@ public sealed record OrderContactInput(string? RecipientName, string? RecipientP
 /// <summary>Khách hủy đơn chờ xác nhận; lý do tùy chọn, tiệm xem được.</summary>
 public sealed record CancelOrderInput(string? Reason);
 
-/// <summary>Tiệm hủy đơn đã xác nhận: loại lý do bắt buộc (xem BakeryCancelReasons), chi tiết tùy chọn, khách xem được.</summary>
+/// <summary>Tiệm hủy đơn đã xác nhận: loại lý do (xem BakeryCancelReasons) và chi tiết đều bắt buộc, khách xem được.</summary>
 public sealed record BakeryCancelOrderInput(string? ReasonCode, string? Detail);
 
 /// <summary>Liên hệ đã được service kiểm tra.</summary>

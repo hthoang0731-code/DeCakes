@@ -142,6 +142,7 @@ public sealed class OrderService(IOrderStore store) : IOrderService
     {
         var errors = new Dictionary<string, string[]>();
         var detail = ReasonText.Normalize(input.Detail, errors, "detail");
+        if (detail is null) errors.TryAdd("detail", ["Chi tiết hủy đơn là bắt buộc."]);
         if (!BakeryCancelReasons.IsKnown(input.ReasonCode))
         {
             errors["reasonCode"] = ["reasonCode phải là customer_request, bakery_unable hoặc customer_no_show."];
@@ -150,7 +151,7 @@ public sealed class OrderService(IOrderStore store) : IOrderService
         if (errors.Count > 0) return new SaveOrderResult.ValidationFailed(errors);
 
         return await ReadBackAsync(
-            await store.CancelForBakeryAsync(actorUserId, bakeryId, orderId, input.ReasonCode!, detail, cancellationToken),
+            await store.CancelForBakeryAsync(actorUserId, bakeryId, orderId, input.ReasonCode!, detail!, cancellationToken),
             id => store.FindForBakeryAsync(actorUserId, bakeryId, id, cancellationToken));
     }
 

@@ -8,7 +8,7 @@
 -- THAY ĐỔI
 --   1. orders.ready_at: lúc tiệm đánh dấu sẵn sàng.
 --   2. orders.cancelled_by_party, cancelled_by_user_id, cancel_reason_code, cancel_detail: ai hủy, vì sao.
---      Bắt buộc với mọi đơn 'cancelled' (trừ cancel_detail), phải NULL với đơn khác.
+--      Bắt buộc với mọi đơn 'cancelled', phải NULL với đơn khác. cancel_detail chỉ bắt buộc khi tiệm hủy.
 --   3. Năm procedure mới. Hủy đơn cũng đưa yêu cầu về 'cancelled'; design_requests.cancelled_at vẫn NULL vì
 --      cột đó chỉ dành cho khách hủy chính yêu cầu.
 --
@@ -73,7 +73,7 @@ ALTER TABLE orders
   ADD CONSTRAINT chk_orders_cancel_reason CHECK (
        cancel_reason_code IS NULL
     OR (cancelled_by_party = 'customer' AND cancel_reason_code IN ('customer_changed_mind', 'not_delivered'))
-    OR (cancelled_by_party = 'bakery' AND cancel_reason_code IN ('customer_request', 'bakery_unable', 'customer_no_show'))
+    OR (cancelled_by_party = 'bakery' AND cancel_detail IS NOT NULL AND cancel_reason_code IN ('customer_request', 'bakery_unable', 'customer_no_show'))
   );
 
 DELIMITER $$
@@ -277,7 +277,7 @@ BEGIN
 END$$
 
 -- ----- BLOCK: sp_bakery_cancel_order -----
--- Thành viên tiệm hủy đơn đã xác nhận với loại lý do bắt buộc, chi tiết tùy chọn (8.8). "Khách không nhận bánh" chỉ dùng
+-- Thành viên tiệm hủy đơn đã xác nhận với loại lý do và chi tiết bắt buộc (8.8). "Khách không nhận bánh" chỉ dùng
 -- từ giờ nhận trở đi. Không kiểm tra gói hay hồ sơ (8.12).
 CREATE PROCEDURE sp_bakery_cancel_order(
   IN p_order_id BIGINT,
@@ -300,7 +300,8 @@ BEGIN
   IF p_order_id IS NULL OR p_actor_user_id IS NULL THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'INVALID_ARGUMENT';
   END IF;
-  IF p_reason_code IS NULL OR p_reason_code NOT IN ('customer_request', 'bakery_unable', 'customer_no_show') THEN
+  IF p_reason_code IS NULL OR p_reason_code NOT IN ('customer_request', 'bakery_unable', 'customer_no_show')
+     OR p_detail IS NULL OR TRIM(p_detail) = '' THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'INVALID_CANCEL_REASON';
   END IF;
   SELECT design_request_id INTO v_request_id
@@ -326,7 +327,7 @@ BEGIN
   END IF;
   UPDATE orders
      SET status = 'cancelled', cancelled_at = v_now, cancelled_by_party = 'bakery',
-         cancelled_by_user_id = p_actor_user_id, cancel_reason_code = p_reason_code, cancel_detail = NULLIF(TRIM(p_detail), ''), updated_at = v_now
+         cancelled_by_user_id = p_actor_user_id, cancel_reason_code = p_reason_code, cancel_detail = TRIM(p_detail), updated_at = v_now
    WHERE id = p_order_id;
   UPDATE design_requests SET status = 'cancelled', updated_at = v_now WHERE id = v_request_id;
   COMMIT;

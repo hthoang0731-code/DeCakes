@@ -24,7 +24,7 @@ Ngày 02/11/2026, nhánh `feature/orders`. Gồm: khách chọn báo giá tạo 
 | Khách hủy | `pending_confirmation` → `cancelled` | Bất cứ lúc nào khi chờ xác nhận; lý do tùy chọn |
 | Tiệm đánh dấu sẵn sàng | `confirmed` → `ready` | |
 | Tiệm đánh dấu đã giao | `confirmed`, `ready` → `picked_up` | Được bỏ qua bước sẵn sàng |
-| Tiệm hủy | `confirmed`, `ready` → `cancelled` | Loại lý do bắt buộc; `customer_no_show` chỉ từ giờ nhận trở đi |
+| Tiệm hủy | `confirmed`, `ready` → `cancelled` | Loại lý do và chi tiết bắt buộc; `customer_no_show` chỉ từ giờ nhận trở đi |
 | Khách báo không giao bánh | `confirmed`, `ready` → `cancelled` | Giờ hiện tại >= `agreed_pickup_at` + 24 giờ |
 
 - Không thao tác nào hoàn tác được. Hủy đơn cũng đưa yêu cầu về `cancelled`; khách tạo bản sao nếu vẫn cần đặt.
@@ -47,7 +47,7 @@ Ngày 02/11/2026, nhánh `feature/orders`. Gồm: khách chọn báo giá tạo 
 | `POST /api/orders/{orderId}/cancel` | Customer, CSRF | Body `{ reason? }` (tối đa 500 ký tự, tiệm xem được). 200, đơn đọc lại |
 | `POST /api/orders/{orderId}/report-undelivered` | Customer, CSRF | Không cần body. 200, đơn đọc lại |
 | `POST /api/bakery-workspace/bakeries/{bakeryId}/orders/{orderId}/ready`, `/complete` | Bakery, thành viên active của đúng tiệm, CSRF | Không cần body. 200, đơn đọc lại |
-| `POST /api/bakery-workspace/bakeries/{bakeryId}/orders/{orderId}/cancel` | Bakery, thành viên active của đúng tiệm, CSRF | Body `{ reasonCode, detail? }`, `reasonCode` là `customer_request`, `bakery_unable` hoặc `customer_no_show`. 200, đơn đọc lại |
+| `POST /api/bakery-workspace/bakeries/{bakeryId}/orders/{orderId}/cancel` | Bakery, thành viên active của đúng tiệm, CSRF | Body `{ reasonCode, detail }`, cả hai bắt buộc (chi tiết tối đa 500 ký tự); `reasonCode` là `customer_request`, `bakery_unable` hoặc `customer_no_show`. 200, đơn đọc lại |
 
 - Cookie phiên được kiểm tra lại mỗi request; CSRF bắt buộc cho POST (filter toàn cục). Actor lấy từ claim; `customerId`/`actorUserId` trong body bị bỏ qua.
 - Thao tác Bakery **không** yêu cầu email đã xác minh trong đợt này.
@@ -118,7 +118,7 @@ Body đơn: `id, requestId, quoteId, bakeryId, bakeryName, status, agreedQuoteRe
 | `BAKERY_NOT_ACTIVE` (accept gồm cả `BAKERY_NOT_FOUND`), `BAKERY_SUBSCRIPTION_INACTIVE` (chỉ accept) | 409 cùng mã |
 | `ORDER_NOT_PENDING`, `ORDER_PICKUP_PASSED` | 409 cùng mã |
 | `ORDER_NOT_CONFIRMED` (sẵn sàng), `ORDER_NOT_IN_PROGRESS` (đã giao, tiệm hủy, báo không giao bánh), `ORDER_PICKUP_NOT_REACHED` (`customer_no_show` trước giờ nhận), `ORDER_REPORT_TOO_EARLY` | 409 cùng mã |
-| `reasonCode` sai | 400 với `errors.reasonCode` |
+| `reasonCode` sai hoặc thiếu `detail` | 400 với `errors.reasonCode`/`errors.detail` |
 | Lỗi hệ thống/database ngoài dự kiến | 500 được che chi tiết |
 
 ## Migration V006 (`database/migrations/V006__order_decision_time_rules.sql`)
