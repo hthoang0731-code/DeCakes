@@ -75,7 +75,8 @@ dotnet test tests/DeCakes.Infrastructure.Tests --filter 'FullyQualifiedName~MySq
     - chọn và quyết định đồng thời;
     - hết hạn/giờ nhận trôi qua khi chờ khóa: xác nhận thao tác ở LOCK WAIT qua `information_schema.innodb_trx`;
     - quyền owner/staff/hai tiệm, gói/hồ sơ;
-    - thiếu version 6: tạm xóa dòng `schema_migrations` trong database tạm rồi khôi phục ở `finally`;
+    - V011: ma trận thao tác và trạng thái, mốc giờ nhận và 24 giờ, cách ly khách/tiệm, tiệm hết gói hoặc bị đình chỉ, các cặp thao tác đồng thời;
+    - thiếu version 11: tạm xóa dòng `schema_migrations` trong database tạm rồi khôi phục ở `finally`;
     - lỗi ngoài allowlist; GET không ghi.
   - Chạy riêng: `dotnet test tests/DeCakes.Infrastructure.Tests --filter 'FullyQualifiedName~Order'`.
 

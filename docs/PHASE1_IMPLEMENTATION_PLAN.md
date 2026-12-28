@@ -1,6 +1,6 @@
 # Kế hoạch Đợt 1: hoàn thiện luồng yêu cầu → báo giá → đơn
 
-> Soạn 28/12/2026. **Trạng thái: đã duyệt 29/12/2026**, gồm mọi đề xuất ở mục 1 và nhánh ở mục 6.
+> Soạn 28/12/2026. **Trạng thái: đã duyệt 29/12/2026**, gồm mọi đề xuất ở mục 1 và nhánh ở mục 6. Tám bước đã làm xong trên môi trường local; V007–V011 chưa áp dụng lên Aiven.
 > Nguồn nghiệp vụ: `BUSINESS_DECISIONS_2026-12.md` (1.6a, 2.7, chủ đề 6, 7, 8, mục 14).
 > Ngoài phạm vi: gửi thông báo và email của 8.5 (Đợt 5), phần xem của quản trị ở 8.8 và 8.14 (Đợt 4), áp dụng migration lên Aiven (xin duyệt riêng).
 

@@ -167,7 +167,7 @@ Chỉ tạo lại `sp_accept_quote` (bản V005) và `sp_bakery_decide_order` (b
   - 8 quyết định đồng thời confirm/reject chỉ 1 chuyển trạng thái;
   - owner/staff, membership removed, user disabled, một thành viên thuộc hai tiệm;
   - gói hết hạn chặn tạo đơn nhưng confirm đơn cũ được; tiệm suspended chặn accept/confirm, reject vẫn được; lịch sử vẫn đọc được;
-  - thiếu version 6 chặn cả hai thao tác ghi trước CALL, đọc vẫn chạy;
+  - thiếu version của `OrderWorkflowVersion` (hiện là 11) chặn thao tác ghi trước CALL, đọc vẫn chạy;
   - lỗi ngoài allowlist (lý do > 500 ký tự, SQLSTATE khác 45000) không ghi gì;
   - lọc/phân trang/thứ tự khi `created_at` trùng, offset lớn, GET không đổi dòng nào.
 - Chưa chạy đối chứng các ca chờ khóa với procedure V005 (chỉ suy luận rằng V005 sẽ cho qua).
