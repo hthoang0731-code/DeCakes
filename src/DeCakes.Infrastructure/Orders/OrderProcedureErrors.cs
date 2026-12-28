@@ -5,7 +5,7 @@ namespace DeCakes.Infrastructure.Orders;
 /// <summary>
 /// Allowlist mã SIGNAL (SQLSTATE 45000, MESSAGE_TEXT) riêng cho từng procedure của Orders, gồm các guard mà procedure đó gọi.
 /// Mã ngoài danh sách của đúng procedure (kể cả mã của procedure khác) không được ánh xạ và lan ra thành lỗi 500 đã che.
-/// Nguồn có hiệu lực: V010 (sp_accept_quote), V006 (sp_bakery_decide_order),
+/// Nguồn có hiệu lực: V011 (tiến trình và hủy đơn), V010 (sp_accept_quote), V006 (sp_bakery_decide_order),
 /// V005 (sp_guard_bakery_entitled) và install/02 (các guard khác).
 /// </summary>
 internal static class OrderProcedureErrors
@@ -50,6 +50,44 @@ internal static class OrderProcedureErrors
         ["BAKERY_NOT_ACTIVE"] = OrderWriteOutcome.BakeryNotActive,
         ["ORDER_PICKUP_PASSED"] = OrderWriteOutcome.OrderPickupPassed,
     };
+
+    public static readonly IReadOnlyDictionary<string, OrderWriteOutcome> CustomerCancel = ForCustomer(
+        ("ORDER_NOT_PENDING", OrderWriteOutcome.OrderNotPending));
+
+    public static readonly IReadOnlyDictionary<string, OrderWriteOutcome> ReportUndelivered = ForCustomer(
+        ("ORDER_NOT_IN_PROGRESS", OrderWriteOutcome.OrderNotInProgress),
+        ("ORDER_REPORT_TOO_EARLY", OrderWriteOutcome.OrderReportTooEarly));
+
+    public static readonly IReadOnlyDictionary<string, OrderWriteOutcome> MarkReady = ForBakery(
+        ("ORDER_NOT_CONFIRMED", OrderWriteOutcome.OrderNotConfirmed));
+
+    public static readonly IReadOnlyDictionary<string, OrderWriteOutcome> Complete = ForBakery(
+        ("ORDER_NOT_IN_PROGRESS", OrderWriteOutcome.OrderNotInProgress));
+
+    public static readonly IReadOnlyDictionary<string, OrderWriteOutcome> BakeryCancel = ForBakery(
+        ("INVALID_CANCEL_REASON", OrderWriteOutcome.InvalidArgument),
+        ("ORDER_NOT_IN_PROGRESS", OrderWriteOutcome.OrderNotInProgress),
+        ("ORDER_PICKUP_NOT_REACHED", OrderWriteOutcome.OrderPickupNotReached));
+
+    // Năm procedure V011 dùng chung phần đầu theo từng phía: tham số, tìm đơn, guard và quyền.
+    private static IReadOnlyDictionary<string, OrderWriteOutcome> ForCustomer(params (string Code, OrderWriteOutcome Outcome)[] own) => Combine(own,
+        ("INVALID_ARGUMENT", OrderWriteOutcome.InvalidArgument),
+        ("ORDER_NOT_FOUND", OrderWriteOutcome.OrderNotFound),
+        ("USER_NOT_FOUND", OrderWriteOutcome.OrderNotFound),
+        ("USER_NOT_ACTIVE", OrderWriteOutcome.OrderNotFound),
+        ("USER_NOT_CUSTOMER", OrderWriteOutcome.OrderNotFound),
+        ("NOT_ORDER_OWNER", OrderWriteOutcome.OrderNotFound));
+
+    private static IReadOnlyDictionary<string, OrderWriteOutcome> ForBakery(params (string Code, OrderWriteOutcome Outcome)[] own) => Combine(own,
+        ("INVALID_ARGUMENT", OrderWriteOutcome.InvalidArgument),
+        ("ORDER_NOT_FOUND", OrderWriteOutcome.OrderNotFound),
+        ("USER_NOT_FOUND", OrderWriteOutcome.BakeryNotFound),
+        ("USER_NOT_ACTIVE", OrderWriteOutcome.BakeryNotFound),
+        ("NOT_BAKERY_MEMBER", OrderWriteOutcome.BakeryNotFound));
+
+    private static Dictionary<string, OrderWriteOutcome> Combine(
+        (string Code, OrderWriteOutcome Outcome)[] own, params (string Code, OrderWriteOutcome Outcome)[] shared) =>
+        shared.Concat(own).ToDictionary(entry => entry.Code, entry => entry.Outcome, StringComparer.Ordinal);
 
     public static bool TryMap(
         IReadOnlyDictionary<string, OrderWriteOutcome> allowlist, string? sqlState, string? message, out OrderWriteOutcome outcome)

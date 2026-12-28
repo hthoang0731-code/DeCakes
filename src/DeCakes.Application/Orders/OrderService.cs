@@ -24,6 +24,17 @@ public interface IOrderService
 
     Task<SaveOrderResult> DecideAsync(
         long actorUserId, long bakeryId, long orderId, OrderDecisionInput input, CancellationToken cancellationToken);
+
+    Task<SaveOrderResult> CancelForCustomerAsync(long customerId, long orderId, CancelOrderInput input, CancellationToken cancellationToken);
+
+    Task<SaveOrderResult> ReportUndeliveredAsync(long customerId, long orderId, CancellationToken cancellationToken);
+
+    Task<SaveOrderResult> MarkReadyAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken);
+
+    Task<SaveOrderResult> CompleteAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken);
+
+    Task<SaveOrderResult> CancelForBakeryAsync(
+        long actorUserId, long bakeryId, long orderId, BakeryCancelOrderInput input, CancellationToken cancellationToken);
 }
 
 public abstract record ListOrdersResult
@@ -101,6 +112,46 @@ public sealed class OrderService(IOrderStore store) : IOrderService
 
         var result = await store.DecideAsync(actorUserId, bakeryId, orderId, input.Decision!, reason, cancellationToken);
         return await ReadBackAsync(result, id => store.FindForBakeryAsync(actorUserId, bakeryId, id, cancellationToken));
+    }
+
+    public async Task<SaveOrderResult> CancelForCustomerAsync(
+        long customerId, long orderId, CancelOrderInput input, CancellationToken cancellationToken)
+    {
+        var errors = new Dictionary<string, string[]>();
+        var reason = ReasonText.Normalize(input.Reason, errors);
+        if (errors.Count > 0) return new SaveOrderResult.ValidationFailed(errors);
+
+        return await ReadBackAsync(await store.CancelForCustomerAsync(customerId, orderId, reason, cancellationToken),
+            id => store.FindForCustomerAsync(customerId, id, cancellationToken));
+    }
+
+    public async Task<SaveOrderResult> ReportUndeliveredAsync(long customerId, long orderId, CancellationToken cancellationToken) =>
+        await ReadBackAsync(await store.ReportUndeliveredAsync(customerId, orderId, cancellationToken),
+            id => store.FindForCustomerAsync(customerId, id, cancellationToken));
+
+    public async Task<SaveOrderResult> MarkReadyAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken) =>
+        await ReadBackAsync(await store.MarkReadyAsync(actorUserId, bakeryId, orderId, cancellationToken),
+            id => store.FindForBakeryAsync(actorUserId, bakeryId, id, cancellationToken));
+
+    public async Task<SaveOrderResult> CompleteAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken) =>
+        await ReadBackAsync(await store.CompleteAsync(actorUserId, bakeryId, orderId, cancellationToken),
+            id => store.FindForBakeryAsync(actorUserId, bakeryId, id, cancellationToken));
+
+    public async Task<SaveOrderResult> CancelForBakeryAsync(
+        long actorUserId, long bakeryId, long orderId, BakeryCancelOrderInput input, CancellationToken cancellationToken)
+    {
+        var errors = new Dictionary<string, string[]>();
+        var detail = ReasonText.Normalize(input.Detail, errors, "detail");
+        if (!BakeryCancelReasons.IsKnown(input.ReasonCode))
+        {
+            errors["reasonCode"] = ["reasonCode phải là customer_request, bakery_unable hoặc customer_no_show."];
+        }
+
+        if (errors.Count > 0) return new SaveOrderResult.ValidationFailed(errors);
+
+        return await ReadBackAsync(
+            await store.CancelForBakeryAsync(actorUserId, bakeryId, orderId, input.ReasonCode!, detail, cancellationToken),
+            id => store.FindForBakeryAsync(actorUserId, bakeryId, id, cancellationToken));
     }
 
     // Cùng quy tắc ký tự với tài khoản; thêm bắt buộc và 8–15 chữ số để tiệm gọi được.

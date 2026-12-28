@@ -43,6 +43,23 @@ public sealed record OrderDto(
     /// <summary>Số điện thoại công khai hiện tại của tiệm; chỉ trả cho khách.</summary>
     public string? BakeryPhone { get; init; }
 
+    public DateTime? ReadyAt { get; init; }
+
+    /// <summary>"customer" hoặc "bakery" khi đơn đã hủy.</summary>
+    public string? CancelledByParty { get; init; }
+
+    /// <summary>customer_changed_mind, not_delivered (khách) hoặc customer_request, bakery_unable, customer_no_show (tiệm).</summary>
+    public string? CancelReasonCode { get; init; }
+
+    /// <summary>Lý do hoặc chi tiết người hủy nhập; cả hai phía đều xem được.</summary>
+    public string? CancelDetail { get; init; }
+
+    /// <summary>Đơn chờ xác nhận quá 24 giờ, tính tại lúc đọc theo giờ database. Chỉ để nhắc, không tự hủy.</summary>
+    public bool IsConfirmationOverdue { get; init; }
+
+    /// <summary>Quá giờ nhận 24 giờ mà đơn chưa giao hoặc hủy, tính tại lúc đọc theo giờ database.</summary>
+    public bool CanReportUndelivered { get; init; }
+
     // Record tự sinh ToString() in mọi thuộc tính: không để số điện thoại lọt vào log hay thông báo lỗi.
     public override string ToString() => $"OrderDto {{ Id = {Id}, Status = {Status} }}";
 }
@@ -52,6 +69,12 @@ public sealed record OrderContactInput(string? RecipientName, string? RecipientP
 {
     public override string ToString() => nameof(OrderContactInput);
 }
+
+/// <summary>Khách hủy đơn chờ xác nhận; lý do tùy chọn, tiệm xem được.</summary>
+public sealed record CancelOrderInput(string? Reason);
+
+/// <summary>Tiệm hủy đơn đã xác nhận: loại lý do bắt buộc (xem BakeryCancelReasons), chi tiết tùy chọn, khách xem được.</summary>
+public sealed record BakeryCancelOrderInput(string? ReasonCode, string? Detail);
 
 /// <summary>Liên hệ đã được service kiểm tra.</summary>
 public sealed record OrderContact(string RecipientName, string RecipientPhone)

@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace DeCakes.Api.Controllers;
 
 /// <summary>
-/// Đơn của khách: chọn báo giá tạo đơn, đọc danh sách, chi tiết và đơn của một yêu cầu. Chọn báo giá cần email đã xác minh
+/// Đơn của khách: chọn báo giá tạo đơn, đọc danh sách, chi tiết và đơn của một yêu cầu, hủy đơn chờ xác nhận, báo tiệm không giao bánh. Chọn báo giá cần email đã xác minh
 /// và CSRF (filter toàn cục); customer id lấy từ phiên. Đơn của khách khác trả 404 như không tồn tại.
 /// </summary>
 [ApiController]
@@ -38,11 +38,28 @@ public class CustomerOrdersController(IOrderService orders) : ControllerBase
         await orders.AcceptAsync(CustomerId, requestId, quoteId, input, cancellationToken) switch
         {
             SaveOrderResult.Saved { Order: var order } => CreatedAtAction(nameof(Get), new { orderId = order.Id }, order),
-            SaveOrderResult.ValidationFailed failed =>
-                ValidationProblem(new ValidationProblemDetails(failed.Errors.ToDictionary(entry => entry.Key, entry => entry.Value))),
-            SaveOrderResult.Rejected rejected => AcceptError(rejected.Reason),
-            var other => throw new InvalidOperationException($"Kết quả không mong đợi: {other.GetType().Name}"),
+            var other => WriteError(other),
         };
+
+    /// <summary>Hủy đơn khi tiệm chưa xác nhận. Body <c>{ reason? }</c>, tiệm xem được lý do. Yêu cầu cũng kết thúc.</summary>
+    [HttpPost("orders/{orderId:long:min(1)}/cancel")]
+    [ProducesResponseType<OrderDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<IActionResult> Cancel(long orderId, CancelOrderInput input, CancellationToken cancellationToken) =>
+        Write(await orders.CancelForCustomerAsync(CustomerId, orderId, input, cancellationToken));
+
+    /// <summary>Báo tiệm không giao bánh khi quá giờ nhận 24 giờ mà đơn chưa giao hoặc hủy; đơn chuyển sang đã hủy.</summary>
+    [HttpPost("orders/{orderId:long:min(1)}/report-undelivered")]
+    [ProducesResponseType<OrderDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<IActionResult> ReportUndelivered(long orderId, CancellationToken cancellationToken) =>
+        Write(await orders.ReportUndeliveredAsync(CustomerId, orderId, cancellationToken));
 
     [HttpGet("orders")]
     [ProducesResponseType<PagedResult<OrderDto>>(StatusCodes.Status200OK)]
@@ -77,10 +94,20 @@ public class CustomerOrdersController(IOrderService orders) : ControllerBase
         _ => throw new InvalidOperationException($"Kết quả không mong đợi: {result.Outcome}"),
     };
 
-    private ObjectResult AcceptError(OrderWriteOutcome outcome) => outcome switch
+    private IActionResult Write(SaveOrderResult result) => result is SaveOrderResult.Saved { Order: var order } ? Ok(order) : WriteError(result);
+
+    private IActionResult WriteError(SaveOrderResult result) => result switch
+    {
+        SaveOrderResult.ValidationFailed failed =>
+            ValidationProblem(new ValidationProblemDetails(failed.Errors.ToDictionary(entry => entry.Key, entry => entry.Value))),
+        SaveOrderResult.Rejected rejected => WriteError(rejected.Reason),
+        var other => throw new InvalidOperationException($"Kết quả không mong đợi: {other.GetType().Name}"),
+    };
+
+    private ObjectResult WriteError(OrderWriteOutcome outcome) => outcome switch
     {
         OrderWriteOutcome.WorkflowNotReady => Coded(StatusCodes.Status503ServiceUnavailable, "ORDER_WORKFLOW_NOT_READY",
-            "Chức năng đặt đơn chưa sẵn sàng. Thử lại sau."),
+            "Chức năng đơn hàng chưa sẵn sàng. Thử lại sau."),
         OrderWriteOutcome.RequestNotFound => Coded(StatusCodes.Status404NotFound, "REQUEST_NOT_FOUND", "Không tìm thấy yêu cầu."),
         OrderWriteOutcome.QuoteNotFound => Coded(StatusCodes.Status404NotFound, "QUOTE_NOT_FOUND", "Không tìm thấy báo giá."),
         OrderWriteOutcome.InvalidArgument => Coded(StatusCodes.Status400BadRequest, "INVALID_ARGUMENT", "Tham số không hợp lệ."),
@@ -99,7 +126,14 @@ public class CustomerOrdersController(IOrderService orders) : ControllerBase
         // Không lộ chi tiết gói/thanh toán của tiệm cho khách.
         OrderWriteOutcome.BakerySubscriptionInactive => Coded(StatusCodes.Status409Conflict, "BAKERY_SUBSCRIPTION_INACTIVE",
             "Tiệm hiện không nhận đơn mới."),
-        _ => throw new InvalidOperationException($"Kết quả chọn báo giá không xác định: {outcome}"),
+        OrderWriteOutcome.OrderNotFound => Coded(StatusCodes.Status404NotFound, "ORDER_NOT_FOUND", "Không tìm thấy đơn."),
+        OrderWriteOutcome.OrderNotPending => Coded(StatusCodes.Status409Conflict, "ORDER_NOT_PENDING",
+            "Đơn không còn chờ xác nhận nên không tự hủy được; tải lại đơn."),
+        OrderWriteOutcome.OrderNotInProgress => Coded(StatusCodes.Status409Conflict, "ORDER_NOT_IN_PROGRESS",
+            "Đơn chưa được xác nhận hoặc đã kết thúc; tải lại đơn."),
+        OrderWriteOutcome.OrderReportTooEarly => Coded(StatusCodes.Status409Conflict, "ORDER_REPORT_TOO_EARLY",
+            "Chỉ báo được khi đã quá giờ nhận 24 giờ."),
+        _ => throw new InvalidOperationException($"Kết quả ghi đơn không xác định: {outcome}"),
     };
 
     private ObjectResult Coded(int status, string code, string title)

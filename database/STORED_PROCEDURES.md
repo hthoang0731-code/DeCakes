@@ -23,6 +23,11 @@ Nguồn: `install/02_procedures.sql` (viết tắt **P**, kèm số dòng). Tài
 | 11 | `sp_bakery_decide_order` | nghiệp vụ | **Có** | **Bắt buộc** | không |
 | 12 | `sp_cancel_design_request` (V008) | nghiệp vụ | **Có** | **Bắt buộc** | không |
 | 13 | `sp_decline_request` (V008) | nghiệp vụ | **Có** | **Bắt buộc** | không |
+| 14 | `sp_customer_cancel_order` (V011) | nghiệp vụ | **Có** | **Bắt buộc** | không |
+| 15 | `sp_customer_report_undelivered` (V011) | nghiệp vụ | **Có** | **Bắt buộc** | không |
+| 16 | `sp_bakery_mark_order_ready` (V011) | nghiệp vụ | **Có** | **Bắt buộc** | không |
+| 17 | `sp_bakery_complete_order` (V011) | nghiệp vụ | **Có** | **Bắt buộc** | không |
+| 18 | `sp_bakery_cancel_order` (V011) | nghiệp vụ | **Có** | **Bắt buộc** | không |
 
 Nhóm tự quản lý transaction: các procedure nghiệp vụ (từ số 6). Lý do bắt buộc gọi trên connection không có transaction của ứng dụng đang mở: lệnh `START TRANSACTION` trong procedure sẽ ngầm `COMMIT` transaction đang mở (ghi chú P dòng 22-24). Nhóm guard không mở transaction và chỉ được gọi từ bên trong procedure nghiệp vụ, backend không nên gọi trực tiếp.
 
@@ -239,8 +244,24 @@ Các việc sau backend phải làm bằng câu lệnh trực tiếp (cần quy�
 | Tạo `media_assets` | Không có procedure; chỉ INSERT |
 | Quản lý tiệm, thành viên, mẫu bánh | Không có procedure |
 | Tiệm ghi nhận đã xem (`request_bakeries` `pending` → `viewed`) | Không có procedure; backend UPDATE một câu, có điều kiện `status = 'pending'` |
-| Đơn → `ready`, `picked_up`, `cancelled` | Không có procedure; script quyền cho UPDATE `status`, `picked_up_at`, `cancelled_at`, `updated_at` |
 | Danh sách, chi tiết, tìm kiếm | Không có procedure; đọc bằng SELECT |
+
+## 14–18. Tiến trình và hủy đơn
+
+> Migration [V011](migrations/V011__order_lifecycle.sql), mới có ở local, chưa áp dụng lên Aiven.
+
+| Procedure | Tham số | Từ → sang | Mã lỗi riêng |
+| --- | --- | --- | --- |
+| `sp_customer_cancel_order` | `p_order_id, p_customer_id, p_reason` | `pending_confirmation` → `cancelled` | `ORDER_NOT_PENDING` |
+| `sp_customer_report_undelivered` | `p_order_id, p_customer_id` | `confirmed`, `ready` → `cancelled` | `ORDER_NOT_IN_PROGRESS`, `ORDER_REPORT_TOO_EARLY` |
+| `sp_bakery_mark_order_ready` | `p_order_id, p_actor_user_id` | `confirmed` → `ready` | `ORDER_NOT_CONFIRMED` |
+| `sp_bakery_complete_order` | `p_order_id, p_actor_user_id` | `confirmed`, `ready` → `picked_up` | `ORDER_NOT_IN_PROGRESS` |
+| `sp_bakery_cancel_order` | `p_order_id, p_actor_user_id, p_reason_code, p_detail` | `confirmed`, `ready` → `cancelled` | `INVALID_CANCEL_REASON`, `ORDER_NOT_IN_PROGRESS`, `ORDER_PICKUP_NOT_REACHED` |
+
+- **Mã lỗi chung**: `INVALID_ARGUMENT`, `ORDER_NOT_FOUND` và mã của guard; phía khách thêm `NOT_ORDER_OWNER`.
+- **Khóa**: `design_requests` rồi `orders`, như `sp_bakery_decide_order`, nên các thao tác đồng thời chỉ một có hiệu lực.
+- **Phạm vi tiệm**: procedure suy ra tiệm từ đơn, backend phải kiểm tra đơn thuộc đúng tiệm trên route trước khi gọi.
+- Procedure của tiệm không gọi `sp_guard_bakery_active` hay `sp_guard_bakery_entitled`. Các thao tác hủy đưa yêu cầu về `cancelled`, không ghi `design_requests.cancelled_at`.
 
 ## Chung: lưu ý khi gọi từ backend
 

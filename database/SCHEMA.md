@@ -328,15 +328,21 @@ Trạng thái: `pending_confirmation → confirmed → ready → picked_up`; `pe
 | `rejection_reason` | VARCHAR(500) | có | NULL | |
 | `picked_up_at` | DATETIME(3) | có | NULL | |
 | `cancelled_at` | DATETIME(3) | có | NULL | |
+| `ready_at` | DATETIME(3) | có | NULL | Lúc tiệm đánh dấu sẵn sàng (V011, mới có ở local, cùng bốn cột dưới) |
+| `cancelled_by_party` | VARCHAR(20) | có | NULL | `customer` hoặc `bakery` |
+| `cancelled_by_user_id` | BIGINT | có | NULL | Người hủy |
+| `cancel_reason_code` | VARCHAR(30) | có | NULL | Loại lý do |
+| `cancel_detail` | VARCHAR(500) | có | NULL | Lý do hoặc chi tiết, hai phía cùng thấy |
 | `created_at`, `updated_at` | DATETIME(3) | không | `UTC_TIMESTAMP(3)` | |
 
 - PK `pk_orders (id)`. UNIQUE: `uq_orders_quote (quote_id)`, `uq_orders_design_request (design_request_id)`.
-- FK: `fk_orders_quote`, `fk_orders_request_customer`, `fk_orders_bakery`, `fk_orders_customer`, `fk_orders_decided_by_member`, `fk_orders_agreed_design`.
+- FK: `fk_orders_quote`, `fk_orders_request_customer`, `fk_orders_bakery`, `fk_orders_customer`, `fk_orders_decided_by_member`, `fk_orders_agreed_design`, `fk_orders_cancelled_by` (V011).
 - CHECK:
   - `chk_orders_status` in (`pending_confirmation`, `confirmed`, `rejected_by_bakery`, `ready`, `picked_up`, `cancelled`); `chk_orders_price` (> 0); `chk_orders_currency`; `chk_orders_agreed_size` (`agreed_size_description` hoặc `agreed_servings`).
   - `chk_orders_agreed_design`: hoặc cả ba cột ảnh (`id`, `url`, `kind`) cùng NULL, hoặc cả ba cùng có và `kind` in (`customer_reference`, `ai_generated`, `design_proposal`).
   - `chk_orders_decision`: `pending_confirmation` thì chưa có `bakery_decided_*`; `confirmed`/`rejected_by_bakery`/`ready`/`picked_up` thì phải có cả `bakery_decided_at` và `bakery_decided_by_user_id`; `cancelled` thì không ràng buộc. Đây là cơ chế bảo vệ "tiệm phải xác nhận trước khi đơn sang `confirmed`/`ready`/`picked_up`".
   - `chk_orders_picked_up` (`status = 'picked_up'` khi và chỉ khi `picked_up_at` NOT NULL); `chk_orders_cancelled` (tương tự với `cancelled_at`); `chk_orders_recipient` (`recipient_name` và `recipient_phone` cùng NULL hoặc cùng có, V010).
+  - V011: `chk_orders_ready` (`ready` phải có `ready_at`; đơn chưa tới bước đó hoặc bị từ chối thì NULL); `chk_orders_cancel_info` (đơn `cancelled` phải có bên hủy, người hủy và loại lý do; đơn khác thì cả bốn cột NULL); `chk_orders_cancel_reason` (loại lý do khớp bên hủy: khách `customer_changed_mind`, `not_delivered`; tiệm `customer_request`, `bakery_unable`, `customer_no_show`).
 - Index: `ix_orders_bakery_status (bakery_id, status)`, `ix_orders_customer_status (customer_id, status)`.
 - Các cột `agreed_*` là bản chốt sao chép từ báo giá và ảnh lúc khách chọn. Procedure không UPDATE chúng, và tài khoản `decakes_app` không có quyền UPDATE cột này.
 - `rejection_reason` không có CHECK ràng buộc với trạng thái.

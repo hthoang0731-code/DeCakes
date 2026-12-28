@@ -76,6 +76,11 @@ public class OrderApiTests
     [Theory]
     [InlineData(Accept, SystemRoles.Customer)]
     [InlineData(Decision, SystemRoles.Bakery)]
+    [InlineData(CustomerOrders + "/31/cancel", SystemRoles.Customer)]
+    [InlineData(CustomerOrders + "/31/report-undelivered", SystemRoles.Customer)]
+    [InlineData(BakeryOrders + "/31/ready", SystemRoles.Bakery)]
+    [InlineData(BakeryOrders + "/31/complete", SystemRoles.Bakery)]
+    [InlineData(BakeryOrders + "/31/cancel", SystemRoles.Bakery)]
     public async Task Writes_require_a_session_csrf_and_the_matching_role(string path, string role)
     {
         var store = new OrderStore();
@@ -151,7 +156,8 @@ public class OrderApiTests
             "currency", "agreedPickupAt", "agreedSizeDescription", "agreedServings", "agreedFlavor", "agreedDecorationDescription",
             "agreedInscriptionText", "agreedNote", "agreedDesignAssetId", "agreedDesignAssetKind", "agreedDesignVersionNo",
             "bakeryDecidedAt", "rejectionReason", "pickedUpAt", "cancelledAt", "createdAt", "updatedAt",
-            "recipientName", "recipientPhone", "bakeryPhone" };
+            "recipientName", "recipientPhone", "bakeryPhone", "readyAt", "cancelledByParty", "cancelReasonCode", "cancelDetail",
+            "isConfirmationOverdue", "canReportUndelivered" };
         Assert.Equal(fields.Order(), data.EnumerateObject().Select(property => property.Name).Order());
         Assert.Equal(2_500_000.50m, data.GetProperty("agreedPrice").GetDecimal());
         Assert.Equal("pending_confirmation", data.GetProperty("status").GetString());
@@ -316,6 +322,62 @@ public class OrderApiTests
     }
 
     [Fact]
+    public async Task Lifecycle_writes_use_the_session_actor_and_return_the_order()
+    {
+        var store = new OrderStore { Status = OrderStatuses.Cancelled };
+        using var app = App(store);
+        // Hủy và báo không giao bánh không đòi email đã xác minh.
+        var (customer, customerId) = await SignedInAsync(app, SystemRoles.Customer, verified: false);
+        var (bakery, actor) = await SignedInAsync(app, SystemRoles.Bakery);
+
+        foreach (var (client, path, body, scope) in new (ApiClient, string, object?, string)[]
+        {
+            (customer, CustomerOrders + "/31/cancel", new { reason = " Đổi ý ", customerId = 999 }, $"customer-cancel:{customerId}:31:Đổi ý"),
+            (customer, CustomerOrders + "/31/cancel", new { }, $"customer-cancel:{customerId}:31:"),
+            (customer, CustomerOrders + "/31/report-undelivered", null, $"report:{customerId}:31"),
+            (bakery, BakeryOrders + "/31/ready", null, $"ready:{actor}:3:31"),
+            (bakery, BakeryOrders + "/31/complete", null, $"complete:{actor}:3:31"),
+            (bakery, BakeryOrders + "/31/cancel", new { reasonCode = "customer_no_show" }, $"bakery-cancel:{actor}:3:31:customer_no_show:"),
+        })
+        {
+            var response = await PostAsync(client, path, body);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(scope, store.WriteScope);
+            Assert.Equal(31, (await JsonAsync(response)).GetProperty("id").GetInt64());
+        }
+
+        var calls = store.Calls;
+        var invalid = await PostAsync(bakery, BakeryOrders + "/31/cancel", new { reasonCode = "not_delivered" });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.True((await JsonAsync(invalid)).GetProperty("errors").TryGetProperty("reasonCode", out _));
+        Assert.Equal(calls, store.Calls);
+    }
+
+    [Theory]
+    [InlineData(CustomerOrders + "/31/cancel", SystemRoles.Customer, OrderWriteOutcome.OrderNotFound, 404, "ORDER_NOT_FOUND")]
+    [InlineData(CustomerOrders + "/31/cancel", SystemRoles.Customer, OrderWriteOutcome.OrderNotPending, 409, "ORDER_NOT_PENDING")]
+    [InlineData(CustomerOrders + "/31/cancel", SystemRoles.Customer, OrderWriteOutcome.WorkflowNotReady, 503, "ORDER_WORKFLOW_NOT_READY")]
+    [InlineData(CustomerOrders + "/31/report-undelivered", SystemRoles.Customer, OrderWriteOutcome.OrderNotInProgress, 409, "ORDER_NOT_IN_PROGRESS")]
+    [InlineData(CustomerOrders + "/31/report-undelivered", SystemRoles.Customer, OrderWriteOutcome.OrderReportTooEarly, 409, "ORDER_REPORT_TOO_EARLY")]
+    [InlineData(BakeryOrders + "/31/ready", SystemRoles.Bakery, OrderWriteOutcome.OrderNotConfirmed, 409, "ORDER_NOT_CONFIRMED")]
+    [InlineData(BakeryOrders + "/31/ready", SystemRoles.Bakery, OrderWriteOutcome.BakeryNotFound, 404, "BAKERY_NOT_FOUND")]
+    [InlineData(BakeryOrders + "/31/complete", SystemRoles.Bakery, OrderWriteOutcome.OrderNotInProgress, 409, "ORDER_NOT_IN_PROGRESS")]
+    [InlineData(BakeryOrders + "/31/cancel", SystemRoles.Bakery, OrderWriteOutcome.OrderPickupNotReached, 409, "ORDER_PICKUP_NOT_REACHED")]
+    public async Task Lifecycle_outcomes_map_to_coded_problems(string path, string role, OrderWriteOutcome outcome, int status, string code)
+    {
+        var store = new OrderStore { Write = new OrderWriteResult(outcome) };
+        using var app = App(store);
+        var (client, _) = await SignedInAsync(app, role);
+
+        var response = await PostAsync(client, path, path.StartsWith(BakeryOrders, StringComparison.Ordinal) && path.EndsWith("cancel", StringComparison.Ordinal)
+            ? new { reasonCode = "customer_no_show" } : new { });
+
+        Assert.Equal(status, (int)response.StatusCode);
+        Assert.Equal(code, (await JsonAsync(response)).GetProperty("code").GetString());
+        Assert.Equal(0, store.Reads);
+    }
+
+    [Fact]
     public async Task Unknown_failures_are_masked_and_revoked_sessions_cannot_write()
     {
         var store = new OrderStore { Throw = true };
@@ -398,6 +460,25 @@ public class OrderApiTests
             (WriteScope, Decision, Reason) = ($"decide:{actorUserId}:{bakeryId}:{orderId}", decision, reason);
             return Task.FromResult(Write);
         }
+
+        private Task<OrderWriteResult> Record(string scope)
+        {
+            Count();
+            WriteScope = scope;
+            return Task.FromResult(Write);
+        }
+
+        public Task<OrderWriteResult> CancelForCustomerAsync(long customerId, long orderId, string? reason, CancellationToken cancellationToken) =>
+            Record($"customer-cancel:{customerId}:{orderId}:{reason}");
+        public Task<OrderWriteResult> ReportUndeliveredAsync(long customerId, long orderId, CancellationToken cancellationToken) =>
+            Record($"report:{customerId}:{orderId}");
+        public Task<OrderWriteResult> MarkReadyAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken) =>
+            Record($"ready:{actorUserId}:{bakeryId}:{orderId}");
+        public Task<OrderWriteResult> CompleteAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken) =>
+            Record($"complete:{actorUserId}:{bakeryId}:{orderId}");
+        public Task<OrderWriteResult> CancelForBakeryAsync(
+            long actorUserId, long bakeryId, long orderId, string reasonCode, string? detail, CancellationToken cancellationToken) =>
+            Record($"bakery-cancel:{actorUserId}:{bakeryId}:{orderId}:{reasonCode}:{detail}");
 
         public Task<OrderReadResult> FindForCustomerAsync(long customerId, long orderId, CancellationToken cancellationToken) =>
             Find($"customer:{customerId}:{orderId}", orderId);

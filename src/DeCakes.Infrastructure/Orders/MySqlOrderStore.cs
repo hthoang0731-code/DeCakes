@@ -8,8 +8,8 @@ namespace DeCakes.Infrastructure.Orders;
 
 public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) : IOrderStore
 {
-    // Version của migrations/V010__order_contact.sql: sp_accept_quote nhận liên hệ người nhận.
-    private const int OrderWorkflowVersion = 10;
+    // Version của migrations/V011__order_lifecycle.sql: cột và procedure tiến trình, hủy đơn.
+    private const int OrderWorkflowVersion = 11;
 
     private const string ActiveCustomerUser =
         "EXISTS (SELECT 1 FROM users u WHERE u.id = @actorId AND u.status = 'active' AND u.system_role = 'customer')";
@@ -27,7 +27,10 @@ public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) :
         o.agreed_quote_revision_no, o.agreed_price, o.currency, o.agreed_pickup_at, o.agreed_size_description,
         o.agreed_servings, o.agreed_flavor, o.agreed_decoration_description, o.agreed_inscription_text, o.agreed_note,
         o.agreed_design_asset_id, o.agreed_design_asset_kind, o.agreed_design_version_no,
-        o.bakery_decided_at, o.rejection_reason, o.picked_up_at, o.cancelled_at, o.created_at, o.updated_at
+        o.bakery_decided_at, o.rejection_reason, o.picked_up_at, o.cancelled_at, o.created_at, o.updated_at,
+        o.ready_at, o.cancelled_by_party, o.cancel_reason_code, o.cancel_detail,
+        (o.status = 'pending_confirmation' AND UTC_TIMESTAMP(3) >= o.created_at + INTERVAL 24 HOUR) AS is_confirmation_overdue,
+        (o.status IN ('confirmed', 'ready') AND UTC_TIMESTAMP(3) >= o.agreed_pickup_at + INTERVAL 24 HOUR) AS can_report_undelivered
         """;
 
     private const string CustomerColumns = Columns + ", o.recipient_name, o.recipient_phone, b.phone AS bakery_phone";
@@ -127,8 +130,42 @@ public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) :
             : throw new InvalidOperationException("OUT p_order_id không phải BIGINT hợp lệ.");
     }
 
-    public async Task<OrderWriteResult> DecideAsync(
-        long actorUserId, long bakeryId, long orderId, string decision, string? reason, CancellationToken cancellationToken)
+    public Task<OrderWriteResult> DecideAsync(
+        long actorUserId, long bakeryId, long orderId, string decision, string? reason, CancellationToken cancellationToken) =>
+        CallForBakeryAsync("sp_bakery_decide_order", OrderProcedureErrors.Decide, actorUserId, bakeryId, orderId, cancellationToken,
+            ("p_decision", decision), ("p_reason", reason));
+
+    public Task<OrderWriteResult> MarkReadyAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken) =>
+        CallForBakeryAsync("sp_bakery_mark_order_ready", OrderProcedureErrors.MarkReady, actorUserId, bakeryId, orderId, cancellationToken);
+
+    public Task<OrderWriteResult> CompleteAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken) =>
+        CallForBakeryAsync("sp_bakery_complete_order", OrderProcedureErrors.Complete, actorUserId, bakeryId, orderId, cancellationToken);
+
+    public Task<OrderWriteResult> CancelForBakeryAsync(
+        long actorUserId, long bakeryId, long orderId, string reasonCode, string? detail, CancellationToken cancellationToken) =>
+        CallForBakeryAsync("sp_bakery_cancel_order", OrderProcedureErrors.BakeryCancel, actorUserId, bakeryId, orderId, cancellationToken,
+            ("p_reason_code", reasonCode), ("p_detail", detail));
+
+    public Task<OrderWriteResult> CancelForCustomerAsync(long customerId, long orderId, string? reason, CancellationToken cancellationToken) =>
+        CallForCustomerAsync("sp_customer_cancel_order", OrderProcedureErrors.CustomerCancel, customerId, orderId, cancellationToken,
+            ("p_reason", reason));
+
+    public Task<OrderWriteResult> ReportUndeliveredAsync(long customerId, long orderId, CancellationToken cancellationToken) =>
+        CallForCustomerAsync("sp_customer_report_undelivered", OrderProcedureErrors.ReportUndelivered, customerId, orderId, cancellationToken);
+
+    private async Task<OrderWriteResult> CallForCustomerAsync(
+        string procedure, IReadOnlyDictionary<string, OrderWriteOutcome> allowlist, long customerId, long orderId,
+        CancellationToken cancellationToken, params (string Name, string? Value)[] texts)
+    {
+        await using var connection = await connectionFactory.OpenConnectionAsync(cancellationToken);
+        if (!await WorkflowReadyAsync(connection, cancellationToken)) return new OrderWriteResult(OrderWriteOutcome.WorkflowNotReady);
+
+        return await CallForOrderAsync(connection, procedure, allowlist, orderId, "p_customer_id", customerId, texts, cancellationToken);
+    }
+
+    private async Task<OrderWriteResult> CallForBakeryAsync(
+        string procedure, IReadOnlyDictionary<string, OrderWriteOutcome> allowlist, long actorUserId, long bakeryId, long orderId,
+        CancellationToken cancellationToken, params (string Name, string? Value)[] texts)
     {
         await using var connection = await connectionFactory.OpenConnectionAsync(cancellationToken);
         if (!await WorkflowReadyAsync(connection, cancellationToken)) return new OrderWriteResult(OrderWriteOutcome.WorkflowNotReady);
@@ -145,12 +182,18 @@ public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) :
             if (await order.ExecuteScalarAsync(cancellationToken) is null) return new OrderWriteResult(OrderWriteOutcome.OrderNotFound);
         }
 
-        await using var command = Procedure(connection, "sp_bakery_decide_order");
+        return await CallForOrderAsync(connection, procedure, allowlist, orderId, "p_actor_user_id", actorUserId, texts, cancellationToken);
+    }
+
+    private static async Task<OrderWriteResult> CallForOrderAsync(
+        MySqlConnection connection, string procedure, IReadOnlyDictionary<string, OrderWriteOutcome> allowlist, long orderId,
+        string actorParameter, long actorId, (string Name, string? Value)[] texts, CancellationToken cancellationToken)
+    {
+        await using var command = Procedure(connection, procedure);
         command.Parameters.Add("p_order_id", MySqlDbType.Int64).Value = orderId;
-        command.Parameters.Add("p_actor_user_id", MySqlDbType.Int64).Value = actorUserId;
-        command.Parameters.Add("p_decision", MySqlDbType.VarChar).Value = decision;
-        command.Parameters.Add("p_reason", MySqlDbType.VarChar).Value = (object?)reason ?? DBNull.Value;
-        var result = await CallAsync(command, OrderProcedureErrors.Decide, cancellationToken);
+        command.Parameters.Add(actorParameter, MySqlDbType.Int64).Value = actorId;
+        foreach (var (name, value) in texts) command.Parameters.Add(name, MySqlDbType.VarChar).Value = (object?)value ?? DBNull.Value;
+        var result = await CallAsync(command, allowlist, cancellationToken);
         return new OrderWriteResult(result, result == OrderWriteOutcome.Saved ? orderId : null);
     }
 
@@ -264,6 +307,12 @@ public sealed class MySqlOrderStore(IMySqlConnectionFactory connectionFactory) :
         RecipientName = NullableString(reader, "recipient_name"),
         RecipientPhone = NullableString(reader, "recipient_phone"),
         BakeryPhone = NullableString(reader, "bakery_phone"),
+        ReadyAt = NullableDateTime(reader, "ready_at"),
+        CancelledByParty = NullableString(reader, "cancelled_by_party"),
+        CancelReasonCode = NullableString(reader, "cancel_reason_code"),
+        CancelDetail = NullableString(reader, "cancel_detail"),
+        IsConfirmationOverdue = reader.GetInt64("is_confirmation_overdue") != 0,
+        CanReportUndelivered = reader.GetInt64("can_report_undelivered") != 0,
     };
 
     private static string? NullableString(MySqlDataReader reader, string name) =>

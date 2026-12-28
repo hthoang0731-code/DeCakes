@@ -29,7 +29,8 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
                agreed_decoration_description, IFNULL(agreed_inscription_text, '-'), IFNULL(agreed_note, '-'),
                IFNULL(agreed_design_asset_id, '-'), IFNULL(agreed_design_asset_kind, '-'), IFNULL(agreed_design_version_no, '-'),
                IFNULL(agreed_design_url, '-'), IFNULL(recipient_name, '-'), IFNULL(recipient_phone, '-'), status, IFNULL(bakery_decided_at, '-'), IFNULL(bakery_decided_by_user_id, '-'),
-               IFNULL(rejection_reason, '-'), IFNULL(picked_up_at, '-'), IFNULL(cancelled_at, '-'), created_at, updated_at)
+               IFNULL(rejection_reason, '-'), IFNULL(picked_up_at, '-'), IFNULL(cancelled_at, '-'), IFNULL(ready_at, '-'), IFNULL(cancelled_by_party, '-'),
+               IFNULL(cancelled_by_user_id, '-'), IFNULL(cancel_reason_code, '-'), IFNULL(cancel_detail, '-'), created_at, updated_at)
           FROM orders WHERE id = @o
         """;
 
@@ -482,7 +483,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
 
         // Hủy trước khi xác nhận: tiệm không bao giờ thấy liên hệ.
         var early = await PendingOrderInAsync(customer, owner, bakery);
-        await database.AdminExecuteAsync("UPDATE orders SET status='cancelled', cancelled_at=UTC_TIMESTAMP(3) WHERE id=@o", ("@o", early));
+        Assert.Equal(OrderWriteOutcome.Saved, (await Store.CancelForCustomerAsync(customer, early, null, Ct)).Outcome);
         Assert.Null((await ForBakeryAsync(early)).RecipientPhone);
 
         var rejected = await PendingOrderInAsync(customer, owner, bakery);
@@ -492,7 +493,7 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         Assert.Equal(OrderWriteOutcome.Saved, (await Store.DecideAsync(owner, bakery, order, "confirm", null, Ct)).Outcome);
         var confirmed = await ForBakeryAsync(order);
         Assert.Equal((Contact.RecipientName, Contact.RecipientPhone), (confirmed.RecipientName, confirmed.RecipientPhone));
-        await database.AdminExecuteAsync("UPDATE orders SET status='cancelled', cancelled_at=UTC_TIMESTAMP(3) WHERE id=@o", ("@o", order));
+        Assert.Equal(OrderWriteOutcome.Saved, (await Store.CancelForBakeryAsync(owner, bakery, order, "bakery_unable", null, Ct)).Outcome);
         Assert.Equal(Contact.RecipientPhone, (await ForBakeryAsync(order)).RecipientPhone);
 
         var request = await RequestAsync(customer, bakery);
@@ -508,9 +509,9 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         var (customer, owner, bakery, _, _, order) = await PendingOrderAsync();
         var request = await RequestAsync(customer, bakery);
         var quote = await QuoteAsync(owner, bakery, request);
-        var description = (string)(await database.AdminScalarAsync("SELECT description FROM schema_migrations WHERE version = 10"))!;
+        var description = (string)(await database.AdminScalarAsync("SELECT description FROM schema_migrations WHERE version = 11"))!;
         var before = await OrderRowAsync(order);
-        await database.AdminExecuteAsync("DELETE FROM schema_migrations WHERE version = 10");
+        await database.AdminExecuteAsync("DELETE FROM schema_migrations WHERE version = 11");
         try
         {
             // Báo giá và đơn đều hợp lệ: nếu procedure được gọi thì đã tạo đơn/đổi trạng thái.
@@ -524,10 +525,202 @@ public class MySqlOrderStoreTests(MySqlTestDatabase database)
         }
         finally
         {
-            await database.AdminExecuteAsync("INSERT INTO schema_migrations (version, description) VALUES (10, @d)", ("@d", description));
+            await database.AdminExecuteAsync("INSERT INTO schema_migrations (version, description) VALUES (11, @d)", ("@d", description));
         }
 
         Assert.Equal(OrderWriteOutcome.Saved, (await Store.AcceptAsync(customer, request, quote, Contact, Ct)).Outcome);
+    }
+
+    // ---------- Tiến trình và hủy đơn (V011) ----------
+
+    private Task PickupHoursAgoAsync(long order, double hours) => database.AdminExecuteAsync(
+        "UPDATE orders SET agreed_pickup_at = UTC_TIMESTAMP(3) - INTERVAL @s SECOND WHERE id = @o", ("@s", (long)(hours * 3600)), ("@o", order));
+
+    private async Task SavedAsync(Task<OrderWriteResult> write) => Assert.Equal(OrderWriteOutcome.Saved, (await write).Outcome);
+
+    [MySqlFact]
+    public async Task Every_action_is_accepted_only_from_its_own_statuses()
+    {
+        var customer = await UserAsync();
+        var owner = await UserAsync("bakery");
+        var bakery = await BakeryAsync(owner);
+        var actions = new Dictionary<string, (Func<long, Task<OrderWriteResult>> Run, string[] From, string To, OrderWriteOutcome Otherwise)>
+        {
+            ["customer-cancel"] = (o => Store.CancelForCustomerAsync(customer, o, null, Ct), ["pending_confirmation"], "cancelled", OrderWriteOutcome.OrderNotPending),
+            ["report"] = (o => Store.ReportUndeliveredAsync(customer, o, Ct), ["confirmed", "ready"], "cancelled", OrderWriteOutcome.OrderNotInProgress),
+            ["ready"] = (o => Store.MarkReadyAsync(owner, bakery, o, Ct), ["confirmed"], "ready", OrderWriteOutcome.OrderNotConfirmed),
+            ["complete"] = (o => Store.CompleteAsync(owner, bakery, o, Ct), ["confirmed", "ready"], "picked_up", OrderWriteOutcome.OrderNotInProgress),
+            ["bakery-cancel"] = (o => Store.CancelForBakeryAsync(owner, bakery, o, "customer_no_show", null, Ct), ["confirmed", "ready"], "cancelled", OrderWriteOutcome.OrderNotInProgress),
+        };
+
+        foreach (var status in new[] { "pending_confirmation", "confirmed", "ready", "picked_up", "rejected_by_bakery", "cancelled" })
+        {
+            foreach (var (name, action) in actions)
+            {
+                var order = await PendingOrderInAsync(customer, owner, bakery);
+                if (status == "cancelled") await SavedAsync(Store.CancelForCustomerAsync(customer, order, null, Ct));
+                else if (status == "rejected_by_bakery") await SavedAsync(Store.DecideAsync(owner, bakery, order, "reject", "Kín lịch", Ct));
+                else if (status != "pending_confirmation") await SavedAsync(Store.DecideAsync(owner, bakery, order, "confirm", null, Ct));
+                if (status == "ready") await SavedAsync(Store.MarkReadyAsync(owner, bakery, order, Ct));
+                if (status == "picked_up") await SavedAsync(Store.CompleteAsync(owner, bakery, order, Ct));
+                Assert.Equal(status, await StatusAsync("orders", order));
+                // Mọi điều kiện giờ đều thỏa, chỉ còn trạng thái quyết định.
+                await PickupHoursAgoAsync(order, 25);
+                var before = await OrderRowAsync(order);
+
+                var outcome = (await action.Run(order)).Outcome;
+
+                var allowed = action.From.Contains(status);
+                Assert.True((allowed ? OrderWriteOutcome.Saved : action.Otherwise) == outcome, $"{name} từ {status}: {outcome}");
+                if (allowed) Assert.Equal(action.To, await StatusAsync("orders", order));
+                else Assert.Equal(before, await OrderRowAsync(order));
+            }
+        }
+    }
+
+    [MySqlFact]
+    public async Task Cancelling_records_who_when_and_why_for_both_sides_and_ends_the_request()
+    {
+        var (customer, owner, bakery, request, _, order) = await PendingOrderAsync();
+        await SavedAsync(Store.CancelForCustomerAsync(customer, order, "  Đổi kế hoạch 🎂  ", Ct));
+        var mine = (await Store.FindForCustomerAsync(customer, order, Ct)).Order!;
+        var theirs = (await Store.FindForBakeryAsync(owner, bakery, order, Ct)).Order!;
+        Assert.Equal(("cancelled", "customer", "customer_changed_mind", "Đổi kế hoạch 🎂"), (mine.Status, mine.CancelledByParty, mine.CancelReasonCode, mine.CancelDetail));
+        Assert.Equal(("customer", "customer_changed_mind", "Đổi kế hoạch 🎂"), (theirs.CancelledByParty, theirs.CancelReasonCode, theirs.CancelDetail));
+        Assert.NotNull(mine.CancelledAt);
+        Assert.Equal(mine.CancelledAt, theirs.CancelledAt);
+        Assert.Equal(customer, Convert.ToInt64(await database.AdminScalarAsync("SELECT cancelled_by_user_id FROM orders WHERE id=@o", ("@o", order))));
+        Assert.Equal("cancelled", await StatusAsync("design_requests", request));
+        // cancelled_at của yêu cầu chỉ dành cho khách hủy chính yêu cầu.
+        Assert.IsType<DBNull>(await database.AdminScalarAsync("SELECT cancelled_at FROM design_requests WHERE id=@r", ("@r", request)) ?? DBNull.Value);
+
+        var (_, owner2, bakery2, request2, _, order2) = await PendingOrderAsync();
+        var staff = await UserAsync("bakery");
+        await MemberAsync(bakery2, staff);
+        await SavedAsync(Store.DecideAsync(owner2, bakery2, order2, "confirm", null, Ct));
+        await SavedAsync(Store.MarkReadyAsync(owner2, bakery2, order2, Ct));
+        await SavedAsync(Store.CancelForBakeryAsync(staff, bakery2, order2, "customer_request", "Khách gọi báo hủy", Ct));
+        var cancelled = (await Store.FindForBakeryAsync(owner2, bakery2, order2, Ct)).Order!;
+        Assert.Equal(("cancelled", "bakery", "customer_request", "Khách gọi báo hủy"),
+            (cancelled.Status, cancelled.CancelledByParty, cancelled.CancelReasonCode, cancelled.CancelDetail));
+        Assert.NotNull(cancelled.ReadyAt);
+        Assert.Equal(staff, Convert.ToInt64(await database.AdminScalarAsync("SELECT cancelled_by_user_id FROM orders WHERE id=@o", ("@o", order2))));
+        Assert.Equal("cancelled", await StatusAsync("design_requests", request2));
+        Assert.Equal(OrderWriteOutcome.InvalidArgument, (await Store.CancelForBakeryAsync(owner2, bakery2, order2, "not_delivered", null, Ct)).Outcome);
+    }
+
+    [MySqlFact]
+    public async Task Ready_and_complete_record_their_times_and_keep_the_request_ordered()
+    {
+        var (customer, owner, bakery, request, _, order) = await PendingOrderAsync();
+        await SavedAsync(Store.DecideAsync(owner, bakery, order, "confirm", null, Ct));
+        await SavedAsync(Store.MarkReadyAsync(owner, bakery, order, Ct));
+        var ready = (await Store.FindForCustomerAsync(customer, order, Ct)).Order!;
+        Assert.Equal("ready", ready.Status);
+        Assert.NotNull(ready.ReadyAt);
+        await SavedAsync(Store.CompleteAsync(owner, bakery, order, Ct));
+        var done = (await Store.FindForCustomerAsync(customer, order, Ct)).Order!;
+        Assert.Equal(("picked_up", ready.ReadyAt), (done.Status, done.ReadyAt));
+        Assert.NotNull(done.PickedUpAt);
+        Assert.Equal("ordered", await StatusAsync("design_requests", request));
+    }
+
+    [MySqlFact]
+    public async Task Pickup_time_and_the_24_hour_marks_gate_no_show_undelivered_and_the_reminder()
+    {
+        var (customer, owner, bakery, _, _, order) = await PendingOrderAsync();
+        async Task<(bool Overdue, bool Report)> FlagsAsync()
+        {
+            var mine = (await Store.FindForCustomerAsync(customer, order, Ct)).Order!;
+            var theirs = (await Store.FindForBakeryAsync(owner, bakery, order, Ct)).Order!;
+            Assert.Equal((mine.IsConfirmationOverdue, mine.CanReportUndelivered), (theirs.IsConfirmationOverdue, theirs.CanReportUndelivered));
+            return (mine.IsConfirmationOverdue, mine.CanReportUndelivered);
+        }
+
+        await database.AdminExecuteAsync("UPDATE orders SET created_at=UTC_TIMESTAMP(3)-INTERVAL 1435 MINUTE WHERE id=@o", ("@o", order));
+        Assert.Equal((false, false), await FlagsAsync());
+        await database.AdminExecuteAsync("UPDATE orders SET created_at=UTC_TIMESTAMP(3)-INTERVAL 24 HOUR WHERE id=@o", ("@o", order));
+        Assert.Equal((true, false), await FlagsAsync());
+        Assert.Equal("pending_confirmation", await StatusAsync("orders", order));
+
+        await SavedAsync(Store.DecideAsync(owner, bakery, order, "confirm", null, Ct));
+        Assert.Equal((false, false), await FlagsAsync());
+        Assert.Equal(OrderWriteOutcome.OrderPickupNotReached, (await Store.CancelForBakeryAsync(owner, bakery, order, "customer_no_show", null, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.OrderReportTooEarly, (await Store.ReportUndeliveredAsync(customer, order, Ct)).Outcome);
+        await PickupHoursAgoAsync(order, 23.9);
+        Assert.Equal((false, false), await FlagsAsync());
+        Assert.Equal(OrderWriteOutcome.OrderReportTooEarly, (await Store.ReportUndeliveredAsync(customer, order, Ct)).Outcome);
+        await PickupHoursAgoAsync(order, 24);
+        Assert.Equal((false, true), await FlagsAsync());
+        await SavedAsync(Store.ReportUndeliveredAsync(customer, order, Ct));
+        var reported = (await Store.FindForBakeryAsync(owner, bakery, order, Ct)).Order!;
+        Assert.Equal(("cancelled", "customer", "not_delivered", null, false),
+            (reported.Status, reported.CancelledByParty, reported.CancelReasonCode, reported.CancelDetail, reported.CanReportUndelivered));
+
+        var second = await PendingOrderInAsync(customer, owner, bakery);
+        await SavedAsync(Store.DecideAsync(owner, bakery, second, "confirm", null, Ct));
+        await PickupHoursAgoAsync(second, 0.01);
+        await SavedAsync(Store.CancelForBakeryAsync(owner, bakery, second, "customer_no_show", null, Ct));
+    }
+
+    [MySqlFact]
+    public async Task Lifecycle_writes_are_hidden_from_other_customers_and_bakeries_but_survive_expiry_and_suspension()
+    {
+        var (customer, owner, bakery, _, _, order) = await PendingOrderAsync();
+        var (stranger, otherOwner, otherBakery, _, _, _) = await PendingOrderAsync();
+        // Chủ tiệm khác cũng là nhân viên tiệm này: route tiệm của họ vẫn không chạm được đơn.
+        await MemberAsync(bakery, otherOwner);
+        var before = await OrderRowAsync(order);
+        Assert.Equal(OrderWriteOutcome.OrderNotFound, (await Store.CancelForCustomerAsync(stranger, order, null, Ct)).Outcome);
+        Assert.Equal(before, await OrderRowAsync(order));
+
+        await SavedAsync(Store.DecideAsync(owner, bakery, order, "confirm", null, Ct));
+        await PickupHoursAgoAsync(order, 25);
+        before = await OrderRowAsync(order);
+        Assert.Equal(OrderWriteOutcome.OrderNotFound, (await Store.ReportUndeliveredAsync(stranger, order, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.OrderNotFound, (await Store.MarkReadyAsync(otherOwner, otherBakery, order, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.OrderNotFound, (await Store.CompleteAsync(otherOwner, otherBakery, order, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.OrderNotFound, (await Store.CancelForBakeryAsync(otherOwner, otherBakery, order, "bakery_unable", null, Ct)).Outcome);
+        Assert.Equal(OrderWriteOutcome.BakeryNotFound, (await Store.CompleteAsync(owner, otherBakery, order, Ct)).Outcome);
+        Assert.Equal(before, await OrderRowAsync(order));
+
+        var second = await PendingOrderInAsync(customer, owner, bakery);
+        await SavedAsync(Store.DecideAsync(owner, bakery, second, "confirm", null, Ct));
+        await database.AdminExecuteAsync(
+            "UPDATE bakery_subscription_periods SET starts_at=UTC_TIMESTAMP(3)-INTERVAL 2 DAY, ends_at=UTC_TIMESTAMP(3)-INTERVAL 1 DAY WHERE bakery_id=@b", ("@b", bakery));
+        await database.AdminExecuteAsync("UPDATE bakeries SET profile_status='suspended' WHERE id=@b", ("@b", bakery));
+        await SavedAsync(Store.MarkReadyAsync(owner, bakery, order, Ct));
+        await SavedAsync(Store.CompleteAsync(owner, bakery, order, Ct));
+        await SavedAsync(Store.CancelForBakeryAsync(owner, bakery, second, "bakery_unable", "Tiệm tạm ngừng", Ct));
+    }
+
+    [MySqlFact]
+    public async Task Competing_lifecycle_writes_let_exactly_one_win()
+    {
+        var customer = await UserAsync();
+        var owner = await UserAsync("bakery");
+        var bakery = await BakeryAsync(owner);
+        async Task RaceAsync(bool confirmed, Func<long, Task<OrderWriteResult>> first, Func<long, Task<OrderWriteResult>> second)
+        {
+            for (var round = 0; round < 6; round++)
+            {
+                var order = await PendingOrderInAsync(customer, owner, bakery);
+                if (confirmed)
+                {
+                    await SavedAsync(Store.DecideAsync(owner, bakery, order, "confirm", null, Ct));
+                    await PickupHoursAgoAsync(order, 25);
+                }
+
+                var results = await Task.WhenAll(Task.Run(() => first(order)), Task.Run(() => second(order)));
+
+                Assert.Single(results, r => r.Outcome == OrderWriteOutcome.Saved);
+                Assert.Single(results, r => r.Outcome is OrderWriteOutcome.OrderNotPending or OrderWriteOutcome.OrderNotInProgress);
+            }
+        }
+
+        await RaceAsync(false, o => Store.DecideAsync(owner, bakery, o, "confirm", null, Ct), o => Store.CancelForCustomerAsync(customer, o, null, Ct));
+        await RaceAsync(true, o => Store.CompleteAsync(owner, bakery, o, Ct), o => Store.CancelForBakeryAsync(owner, bakery, o, "customer_no_show", null, Ct));
+        await RaceAsync(true, o => Store.CompleteAsync(owner, bakery, o, Ct), o => Store.ReportUndeliveredAsync(customer, o, Ct));
     }
 
     [MySqlFact]

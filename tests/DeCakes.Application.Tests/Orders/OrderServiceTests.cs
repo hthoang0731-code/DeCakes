@@ -205,6 +205,51 @@ public class OrderServiceTests
     }
 
     [Fact]
+    public async Task Lifecycle_writes_pass_normalized_text_and_read_the_order_back_for_the_same_side()
+    {
+        var store = new Stub();
+        var service = new OrderService(store);
+
+        Assert.IsType<SaveOrderResult.Saved>(await service.CancelForCustomerAsync(4, 31, new CancelOrderInput("  Đổi ý  "), Ct));
+        Assert.Equal(("customer-cancel:4:31:Đổi ý", "customer:4:31"), (store.WriteScope, store.ReadScope));
+        Assert.IsType<SaveOrderResult.Saved>(await service.CancelForCustomerAsync(4, 31, new CancelOrderInput("  "), Ct));
+        Assert.Equal("customer-cancel:4:31:", store.WriteScope);
+        Assert.IsType<SaveOrderResult.Saved>(await service.ReportUndeliveredAsync(4, 31, Ct));
+        Assert.Equal(("report:4:31", "customer:4:31"), (store.WriteScope, store.ReadScope));
+        Assert.IsType<SaveOrderResult.Saved>(await service.MarkReadyAsync(5, 3, 31, Ct));
+        Assert.Equal(("ready:5:3:31", "bakery:5:3:31"), (store.WriteScope, store.ReadScope));
+        Assert.IsType<SaveOrderResult.Saved>(await service.CompleteAsync(5, 3, 31, Ct));
+        Assert.Equal("complete:5:3:31", store.WriteScope);
+        Assert.IsType<SaveOrderResult.Saved>(await service.CancelForBakeryAsync(5, 3, 31, new BakeryCancelOrderInput("bakery_unable", " Hỏng lò "), Ct));
+        Assert.Equal(("bakery-cancel:5:3:31:bakery_unable:Hỏng lò", "bakery:5:3:31"), (store.WriteScope, store.ReadScope));
+    }
+
+    [Theory]
+    [InlineData(null, false, "reasonCode")]
+    [InlineData("Bakery_Unable", false, "reasonCode")]
+    [InlineData("not_delivered", false, "reasonCode")]          // mã chỉ dành cho khách
+    [InlineData("customer_changed_mind", false, "reasonCode")]
+    [InlineData("customer_request", true, "detail")]
+    public async Task Invalid_bakery_cancellations_do_not_reach_the_store(string? reasonCode, bool tooLong, string field)
+    {
+        var store = new Stub();
+        var failed = Assert.IsType<SaveOrderResult.ValidationFailed>(await new OrderService(store).CancelForBakeryAsync(
+            5, 3, 31, new BakeryCancelOrderInput(reasonCode, tooLong ? new string('a', 501) : null), Ct));
+        Assert.Equal([field], failed.Errors.Keys);
+        Assert.Equal(0, store.Calls);
+    }
+
+    [Fact]
+    public async Task Too_long_customer_cancel_reason_does_not_reach_the_store()
+    {
+        var store = new Stub();
+        var failed = Assert.IsType<SaveOrderResult.ValidationFailed>(
+            await new OrderService(store).CancelForCustomerAsync(4, 31, new CancelOrderInput(new string('a', 501)), Ct));
+        Assert.Equal(["reason"], failed.Errors.Keys);
+        Assert.Equal(0, store.Calls);
+    }
+
+    [Fact]
     public async Task Store_failures_propagate()
     {
         var store = new Stub { Throw = true };
@@ -264,6 +309,18 @@ public class OrderServiceTests
             Reason = reason;
             return Record($"decide:{actorUserId}:{bakeryId}:{orderId}", cancellationToken);
         }
+
+        public Task<OrderWriteResult> CancelForCustomerAsync(long customerId, long orderId, string? reason, CancellationToken cancellationToken) =>
+            Record($"customer-cancel:{customerId}:{orderId}:{reason}", cancellationToken);
+        public Task<OrderWriteResult> ReportUndeliveredAsync(long customerId, long orderId, CancellationToken cancellationToken) =>
+            Record($"report:{customerId}:{orderId}", cancellationToken);
+        public Task<OrderWriteResult> MarkReadyAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken) =>
+            Record($"ready:{actorUserId}:{bakeryId}:{orderId}", cancellationToken);
+        public Task<OrderWriteResult> CompleteAsync(long actorUserId, long bakeryId, long orderId, CancellationToken cancellationToken) =>
+            Record($"complete:{actorUserId}:{bakeryId}:{orderId}", cancellationToken);
+        public Task<OrderWriteResult> CancelForBakeryAsync(
+            long actorUserId, long bakeryId, long orderId, string reasonCode, string? detail, CancellationToken cancellationToken) =>
+            Record($"bakery-cancel:{actorUserId}:{bakeryId}:{orderId}:{reasonCode}:{detail}", cancellationToken);
 
         public Task<OrderReadResult> FindForCustomerAsync(long customerId, long orderId, CancellationToken cancellationToken) =>
             Find($"customer:{customerId}:{orderId}", orderId);

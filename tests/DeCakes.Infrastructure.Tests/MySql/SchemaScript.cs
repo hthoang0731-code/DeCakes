@@ -18,6 +18,7 @@ public static partial class SchemaScript
     public const string RequestResponsesMigrationFile = "database/migrations/V008__request_responses.sql";
     public const string QuoteRulesMigrationFile = "database/migrations/V009__quote_rules.sql";
     public const string OrderContactMigrationFile = "database/migrations/V010__order_contact.sql";
+    public const string OrderLifecycleMigrationFile = "database/migrations/V011__order_lifecycle.sql";
 
     /// <summary>
     /// Migration nạp theo thứ tự sau install để mã hiện tại có đủ cột/bảng/procedure (V003–V006 đã áp dụng lên Aiven,
@@ -34,6 +35,7 @@ public static partial class SchemaScript
         RequestResponsesMigrationFile,
         QuoteRulesMigrationFile,
         OrderContactMigrationFile,
+        OrderLifecycleMigrationFile,
     ];
 
     /// <summary>Migration chỉ tạo procedure (DEFINER) hoặc thêm cột vào bảng backend đã có quyền: không có file grants, không cấp thêm quyền.</summary>
@@ -44,6 +46,7 @@ public static partial class SchemaScript
         RequestResponsesMigrationFile,
         QuoteRulesMigrationFile,
         OrderContactMigrationFile,
+        OrderLifecycleMigrationFile,
     };
 
     public static IEnumerable<string> GrantFiles =>

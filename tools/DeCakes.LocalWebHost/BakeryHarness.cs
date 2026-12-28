@@ -44,7 +44,7 @@ sealed class BakeryHarness(string directory, IServiceProvider services, MySqlTes
         if (command.Command == "inbox-metadata") return await InboxMetadataAsync(command.BakeryId, command.RequestId);
         if (command.Command == "onboarding-metadata") return await OnboardingMetadataAsync(command.BakeryId);
         if (command.Command is "seed-plan" or "set-plan-status" or "create-admin" or "attach-staff") return await OnboardingFixtureAsync(command);
-        if (command.Command is "attach-member" or "remove-member" or "verify-customer-email" or "set-bakery-status" or "set-subscription")
+        if (command.Command is "attach-member" or "remove-member" or "verify-customer-email" or "set-bakery-status" or "set-subscription" or "set-order-pickup")
             return await FixtureSetupAsync(command);
         var actor = bakeries.TryGetValue(command.BakeryId, out var bakery) ? bakery.OwnerId : throw new InvalidOperationException("Tiệm không thuộc fixture.");
         await using var scope = services.CreateAsyncScope();
@@ -165,6 +165,10 @@ sealed class BakeryHarness(string directory, IServiceProvider services, MySqlTes
                 if (command.ProfileStatus is not ("active" or "suspended")) throw new InvalidOperationException("Trạng thái không hợp lệ.");
                 await RequireOneAsync("UPDATE bakeries SET profile_status=@s WHERE id=@b", ("@s", command.ProfileStatus), ("@b", command.BakeryId));
                 break;
+            case "set-order-pickup":
+                await RequireOneAsync("UPDATE orders SET agreed_pickup_at=@p WHERE id=@o AND bakery_id=@b",
+                    ("@p", DateTime.UtcNow.AddHours(-command.PickupHoursAgo!.Value)), ("@o", command.OrderId), ("@b", command.BakeryId));
+                break;
             case "set-subscription":
                 var now = DateTime.UtcNow;
                 await RequireOneAsync("UPDATE bakery_subscription_periods SET starts_at=@s, ends_at=@e WHERE bakery_id=@b",
@@ -201,7 +205,7 @@ sealed class BakeryHarness(string directory, IServiceProvider services, MySqlTes
         string Command, long BakeryId, long RequestId, long? QuoteId, long? OrderId, decimal? Price, string? SizeDescription, int? Servings,
         string? Flavor, string? DecorationDescription, string? InscriptionText, string? Note, string? EstimatedPickupAt, string? ValidUntil,
         string? Decision, string? Reason, string? Email, string? MemberRole, string? ProfileStatus, bool? SubscriptionActive,
-        string? PlanCode, string? PlanName, decimal? MonthlyPrice, decimal? YearlyPrice, string? PlanStatus)
+        string? PlanCode, string? PlanName, decimal? MonthlyPrice, decimal? YearlyPrice, string? PlanStatus, int? PickupHoursAgo)
     {
         public QuoteInput ToInput() => new(Price, SizeDescription, Servings, Flavor, DecorationDescription, InscriptionText, Note, EstimatedPickupAt, ValidUntil, null);
     }

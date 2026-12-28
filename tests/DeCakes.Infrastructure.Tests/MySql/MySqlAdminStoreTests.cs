@@ -159,11 +159,14 @@ public sealed class MySqlAdminStoreTests : IAsyncLifetime
                 await _database.AdminExecuteAsync("""
                     INSERT INTO orders (quote_id,design_request_id,customer_id,bakery_id,agreed_quote_revision_no,agreed_price,
                         agreed_pickup_at,agreed_servings,agreed_flavor,agreed_decoration_description,status,
-                        bakery_decided_at,bakery_decided_by_user_id,picked_up_at,cancelled_at)
+                        bakery_decided_at,bakery_decided_by_user_id,picked_up_at,cancelled_at,
+                        ready_at,cancelled_by_party,cancelled_by_user_id,cancel_reason_code)
                     VALUES (@q,@r,@c,@b,1,100,UTC_TIMESTAMP(3)+INTERVAL 3 DAY,8,'Vani','Hoa',@s,
                         IF(@s IN ('confirmed','rejected_by_bakery','ready','picked_up'),UTC_TIMESTAMP(3),NULL),
                         IF(@s IN ('confirmed','rejected_by_bakery','ready','picked_up'),@u,NULL),
-                        IF(@s='picked_up',UTC_TIMESTAMP(3),NULL),IF(@s='cancelled',UTC_TIMESTAMP(3),NULL))
+                        IF(@s='picked_up',UTC_TIMESTAMP(3),NULL),IF(@s='cancelled',UTC_TIMESTAMP(3),NULL),
+                        IF(@s='ready',UTC_TIMESTAMP(3),NULL),IF(@s='cancelled','customer',NULL),IF(@s='cancelled',@c,NULL),
+                        IF(@s='cancelled','customer_changed_mind',NULL))
                     """, ("@q", quote), ("@r", request), ("@c", customer), ("@b", bakery), ("@s", status), ("@u", owner));
             }
         }

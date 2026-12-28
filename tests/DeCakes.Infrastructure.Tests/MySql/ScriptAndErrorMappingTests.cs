@@ -222,6 +222,20 @@ public class ScriptAndErrorMappingTests
         ], AddedCodeLines(CodeLines(Block(v006, "sp_accept_quote")), CodeLines(Block(v010, "sp_accept_quote"))));
     }
 
+    [Fact]
+    public void Order_lifecycle_migration_adds_five_procedures_and_records_version_eleven_last()
+    {
+        var statements = SqlScriptSplitter.Split(SchemaScript.LoadSanitized(SchemaScript.OrderLifecycleMigrationFile)).Select(CodeOf).ToList();
+
+        Assert.Equal("CALL tmp_v011_precheck()", statements.Single(s => s.StartsWith("CALL ", StringComparison.Ordinal)));
+        Assert.Equal(
+            ["sp_customer_cancel_order", "sp_customer_report_undelivered", "sp_bakery_mark_order_ready", "sp_bakery_complete_order", "sp_bakery_cancel_order"],
+            statements.Where(s => s.StartsWith("CREATE PROCEDURE sp_", StringComparison.Ordinal))
+                .Select(s => s["CREATE PROCEDURE ".Length..s.IndexOf('(')]));
+        Assert.StartsWith("INSERT INTO schema_migrations (version, description)\nVALUES (11,", statements[^1].ReplaceLineEndings("\n"));
+        Assert.False(File.Exists(Path.Combine(RepoRoot(), SchemaScript.OrderLifecycleMigrationFile.Replace(".sql", ".grants.sql", StringComparison.Ordinal))));
+    }
+
     /// <summary>Mã SIGNAL của procedure và các guard nó gọi, theo bản có hiệu lực: migration mới nhất tạo lại khối đó, cuối cùng là install/02.</summary>
     private static HashSet<string> EffectiveSignals(string procedure)
     {
@@ -317,10 +331,24 @@ public class ScriptAndErrorMappingTests
     [Theory]
     [InlineData("sp_accept_quote")]
     [InlineData("sp_bakery_decide_order")]
+    [InlineData("sp_customer_cancel_order")]
+    [InlineData("sp_customer_report_undelivered")]
+    [InlineData("sp_bakery_mark_order_ready")]
+    [InlineData("sp_bakery_complete_order")]
+    [InlineData("sp_bakery_cancel_order")]
     public void Order_allowlists_equal_the_signals_of_each_procedure_and_the_guards_it_calls(string procedure)
     {
         var codes = EffectiveSignals(procedure);
-        var allowlist = procedure == "sp_accept_quote" ? OrderProcedureErrors.Accept : OrderProcedureErrors.Decide;
+        var allowlist = procedure switch
+        {
+            "sp_accept_quote" => OrderProcedureErrors.Accept,
+            "sp_bakery_decide_order" => OrderProcedureErrors.Decide,
+            "sp_customer_cancel_order" => OrderProcedureErrors.CustomerCancel,
+            "sp_customer_report_undelivered" => OrderProcedureErrors.ReportUndelivered,
+            "sp_bakery_mark_order_ready" => OrderProcedureErrors.MarkReady,
+            "sp_bakery_complete_order" => OrderProcedureErrors.Complete,
+            _ => OrderProcedureErrors.BakeryCancel,
+        };
 
         Assert.Equal(codes.Order(), allowlist.Keys.Order());
         Assert.Equal(procedure == "sp_accept_quote", codes.Contains("BAKERY_SUBSCRIPTION_INACTIVE"));

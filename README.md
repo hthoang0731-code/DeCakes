@@ -388,11 +388,12 @@ Chi tiết quyền, validation, bảng lỗi và kiểm chứng: [docs/QUOTES.md
 
 Cần [migration V006](database/migrations/V006__order_decision_time_rules.sql). **V006 đã áp dụng lên Aiven ngày 02/11/2026** (xem [báo cáo](docs/AIVEN_V006_DEPLOYMENT_2026-11-02.md)); không chạy lại. Khi database chưa có version 6, accept và decision trả 503 `ORDER_WORKFLOW_NOT_READY` và không gọi procedure; các GET đơn vẫn chạy trên V005.
 
-- Khách: `POST /api/design-requests/{requestId}/quotes/{quoteId}/accept` (email đã xác minh, CSRF; 201 + `Location: /api/orders/{id}`, body là bản chốt); `GET /api/orders`, `GET /api/orders/{orderId}`, `GET /api/design-requests/{requestId}/order`.
-- Tiệm (owner/staff active của đúng tiệm): `GET /api/bakery-workspace/bakeries/{bakeryId}/orders[/{orderId}]`; `POST .../orders/{orderId}/decision` với `{ decision: "confirm" | "reject", reason }` (reason bắt buộc khi reject, tối đa 500 ký tự; confirm không nhận reason). 200 với đơn đọc lại.
-- Bản chốt đọc từ `orders.agreed_*`; không trả thông tin liên hệ, `customer_id`, người quyết định hay URL ảnh. Lặp lại hoặc sai trạng thái trả 409. Danh sách lọc mọi trạng thái của schema, phân trang 20/tối đa 100, `created_at DESC, id DESC`.
+- Khách: `POST /api/design-requests/{requestId}/quotes/{quoteId}/accept` với `{ recipientName, recipientPhone }` (email đã xác minh, CSRF; 201 + `Location: /api/orders/{id}`, body là bản chốt); `GET /api/orders`, `GET /api/orders/{orderId}`, `GET /api/design-requests/{requestId}/order`; `POST /api/orders/{orderId}/cancel` (đơn chờ xác nhận), `/report-undelivered` (quá giờ nhận 24 giờ).
+- Tiệm (owner/staff active của đúng tiệm): `GET /api/bakery-workspace/bakeries/{bakeryId}/orders[/{orderId}]`; `POST .../orders/{orderId}/decision` với `{ decision: "confirm" | "reject", reason }` (reason bắt buộc khi reject, tối đa 500 ký tự; confirm không nhận reason); `POST .../orders/{orderId}/ready`, `/complete`, `/cancel` với đơn đã xác nhận. 200 với đơn đọc lại.
+- Bản chốt đọc từ `orders.agreed_*`; tiệm chỉ thấy người nhận và số điện thoại sau khi xác nhận đơn; không trả `customer_id`, người quyết định hay URL ảnh. Lặp lại hoặc sai trạng thái trả 409. Danh sách lọc mọi trạng thái của schema, phân trang 20/tối đa 100, `created_at DESC, id DESC`.
 - V006: giờ nhận phải còn ở tương lai khi accept và confirm (giờ database sau mọi lần đọc có khóa, kể cả khi guard gói phải chờ khóa); reject bắt buộc lý do. Gói hết hạn chặn tạo đơn nhưng không chặn xử lý đơn đã có; reject vẫn được khi tiệm suspended hoặc đã qua giờ nhận.
-- Chưa có ready, picked_up, hủy đơn, deadline tự động, thanh toán tiền bánh, chat hay AI.
+- V007–V011 mới chỉ có ở local; mã hiện tại cần chúng, xem [docs/ORDERS.md](docs/ORDERS.md).
+- Chưa có deadline tự động, thông báo, thanh toán tiền bánh, chat hay AI.
 
 Chi tiết hợp đồng, bảng lỗi, migration và kiểm chứng: [docs/ORDERS.md](docs/ORDERS.md).
 

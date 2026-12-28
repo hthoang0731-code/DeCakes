@@ -1,10 +1,10 @@
 # Đơn hàng — phạm vi và hợp đồng hiện tại
 
-Ngày 02/11/2026, nhánh `feature/orders`. Gồm: khách chọn báo giá tạo đơn, đọc bản chốt, tiệm xác nhận hoặc từ chối. **Chưa có** ready, picked_up, hủy đơn, deadline tự động, thanh toán tiền bánh, chat, AI.
+Ngày 02/11/2026, nhánh `feature/orders`. Gồm: khách chọn báo giá tạo đơn, đọc bản chốt, tiệm xác nhận hoặc từ chối; từ V011 (nhánh `feature/phase1-request-quote-order`, 29/12/2026) thêm sẵn sàng, đã giao, hủy đơn và báo tiệm không giao bánh. **Chưa có** deadline tự động, thông báo, thanh toán tiền bánh, chat, AI.
 
 > **V006 đã áp dụng lên Aiven ngày 02/11/2026**, database hiện ở version 6. Hai procedure khớp mã đã duyệt; dữ liệu nghiệp vụ giữ nguyên. Xem [báo cáo triển khai](AIVEN_V006_DEPLOYMENT_2026-11-02.md); không chạy lại V006. Trên database khác chưa có V006, accept và decision vẫn trả 503 `ORDER_WORKFLOW_NOT_READY`, còn API đọc đơn vẫn chạy. Đã nghiệm thu thao tác ghi Orders trên Aiven bằng email mô phỏng Resend: **58 request/83 kiểm tra đạt**, dữ liệu gốc giữ nguyên; xem [báo cáo nghiệm thu](AIVEN_ORDERS_ACCEPTANCE_2026-11-02.md). Chưa chứng minh thư tới Inbox thật.
 
-> **V010 mới chỉ có ở local.** Mã backend hiện tại đòi hỏi version 10 (`OrderWorkflowVersion`) và đọc cột của V010, nên phải áp dụng V007–V010 lên Aiven (cần duyệt riêng) trước khi chạy bản này với database đó. Các mục kiểm chứng bên dưới là lịch sử của V006.
+> **V010 và V011 mới chỉ có ở local.** Mã backend hiện tại đòi hỏi version 11 (`OrderWorkflowVersion`) và đọc cột của hai migration này, nên phải áp dụng V007–V011 lên Aiven (cần duyệt riêng) trước khi chạy bản này với database đó. Các mục kiểm chứng bên dưới là lịch sử của V006.
 
 ## Quy tắc nghiệp vụ đã duyệt
 
@@ -17,6 +17,22 @@ Ngày 02/11/2026, nhánh `feature/orders`. Gồm: khách chọn báo giá tạo 
 - Khi giờ hiện tại >= `agreed_pickup_at`: chặn confirm, vẫn cho reject.
 - Confirm cần tiệm `active`. Giữ hành vi SQL hiện có: gói hết hạn không chặn xử lý đơn đã tạo; reject vẫn được khi tiệm `suspended`. Tạo đơn mới cần tiệm `active` và gói còn hạn (V005).
 
+### Tiến trình và hủy đơn (V011, quyết định 8.5–8.14)
+
+| Thao tác | Từ → sang | Điều kiện |
+| --- | --- | --- |
+| Khách hủy | `pending_confirmation` → `cancelled` | Bất cứ lúc nào khi chờ xác nhận; lý do tùy chọn |
+| Tiệm đánh dấu sẵn sàng | `confirmed` → `ready` | |
+| Tiệm đánh dấu đã giao | `confirmed`, `ready` → `picked_up` | Được bỏ qua bước sẵn sàng |
+| Tiệm hủy | `confirmed`, `ready` → `cancelled` | Loại lý do bắt buộc; `customer_no_show` chỉ từ giờ nhận trở đi |
+| Khách báo không giao bánh | `confirmed`, `ready` → `cancelled` | Giờ hiện tại >= `agreed_pickup_at` + 24 giờ |
+
+- Không thao tác nào hoàn tác được. Hủy đơn cũng đưa yêu cầu về `cancelled`; khách tạo bản sao nếu vẫn cần đặt.
+- Ba thao tác của tiệm **không** kiểm tra gói hay hồ sơ: tiệm hết hạn hoặc `suspended` vẫn làm được.
+- Sau khi tiệm xác nhận, khách không tự hủy được ngoài trường hợp báo không giao bánh.
+- Đơn chờ xác nhận quá 24 giờ chỉ bật cờ `isConfirmationOverdue`; không có tác vụ nào tự hủy.
+- Đơn hủy lưu bên hủy, người hủy, lúc hủy, loại lý do và chi tiết.
+
 ## Endpoint
 
 | Endpoint | Quyền | Kết quả |
@@ -28,6 +44,10 @@ Ngày 02/11/2026, nhánh `feature/orders`. Gồm: khách chọn báo giá tạo 
 | `GET /api/bakery-workspace/bakeries/{bakeryId}/orders` | Bakery, thành viên active của đúng tiệm | Trang đơn của tiệm |
 | `GET /api/bakery-workspace/bakeries/{bakeryId}/orders/{orderId}` | Bakery, thành viên active của đúng tiệm | Một đơn của tiệm |
 | `POST /api/bakery-workspace/bakeries/{bakeryId}/orders/{orderId}/decision` | Bakery, thành viên active của đúng tiệm, CSRF | 200, body là đơn đọc lại |
+| `POST /api/orders/{orderId}/cancel` | Customer, CSRF | Body `{ reason? }` (tối đa 500 ký tự, tiệm xem được). 200, đơn đọc lại |
+| `POST /api/orders/{orderId}/report-undelivered` | Customer, CSRF | Không cần body. 200, đơn đọc lại |
+| `POST /api/bakery-workspace/bakeries/{bakeryId}/orders/{orderId}/ready`, `/complete` | Bakery, thành viên active của đúng tiệm, CSRF | Không cần body. 200, đơn đọc lại |
+| `POST /api/bakery-workspace/bakeries/{bakeryId}/orders/{orderId}/cancel` | Bakery, thành viên active của đúng tiệm, CSRF | Body `{ reasonCode, detail? }`, `reasonCode` là `customer_request`, `bakery_unable` hoặc `customer_no_show`. 200, đơn đọc lại |
 
 - Cookie phiên được kiểm tra lại mỗi request; CSRF bắt buộc cho POST (filter toàn cục). Actor lấy từ claim; `customerId`/`actorUserId` trong body bị bỏ qua.
 - Thao tác Bakery **không** yêu cầu email đã xác minh trong đợt này.
@@ -52,11 +72,12 @@ Ngày 02/11/2026, nhánh `feature/orders`. Gồm: khách chọn báo giá tạo 
 
 ## Bản chốt và cách ly dữ liệu
 
-Body đơn: `id, requestId, quoteId, bakeryId, bakeryName, status, agreedQuoteRevisionNo, agreedPrice, currency, agreedPickupAt, agreedSizeDescription, agreedServings, agreedFlavor, agreedDecorationDescription, agreedInscriptionText, agreedNote, agreedDesignAssetId, agreedDesignAssetKind, agreedDesignVersionNo, bakeryDecidedAt, rejectionReason, pickedUpAt, cancelledAt, createdAt, updatedAt, recipientName, recipientPhone, bakeryPhone`.
+Body đơn: `id, requestId, quoteId, bakeryId, bakeryName, status, agreedQuoteRevisionNo, agreedPrice, currency, agreedPickupAt, agreedSizeDescription, agreedServings, agreedFlavor, agreedDecorationDescription, agreedInscriptionText, agreedNote, agreedDesignAssetId, agreedDesignAssetKind, agreedDesignVersionNo, bakeryDecidedAt, rejectionReason, pickedUpAt, cancelledAt, createdAt, updatedAt, recipientName, recipientPhone, bakeryPhone, readyAt, cancelledByParty, cancelReasonCode, cancelDetail, isConfirmationOverdue, canReportUndelivered`.
 
 - Nội dung đọc từ `orders.agreed_*`, không dựng lại từ báo giá, yêu cầu hay ảnh hiện tại. Sửa nguồn sau khi chốt không đổi đơn (đã kiểm thử bằng UPDATE trực tiếp lên quotes/media_assets/design_requests).
 - `bakeryName` là tên hiện tại của tiệm, không thuộc bản chốt.
 - **Liên hệ (V010)**: khách luôn thấy `recipientName`, `recipientPhone` của mình và `bakeryPhone` (số công khai hiện tại của tiệm). Tiệm nhận `null` cho hai trường người nhận tới khi đã xác nhận đơn; vẫn thấy nếu đơn bị hủy sau đó, không bao giờ thấy nếu tiệm từ chối hoặc đơn hủy trước khi xác nhận. Câu SQL phía tiệm cắt dữ liệu, `bakeryPhone` phía tiệm luôn `null`. Đơn tạo trước V010 không có liên hệ. `ToString()` của các record này không in số điện thoại.
+- **Tiến trình (V011)**: `cancelledByParty` là `customer` hoặc `bakery`; `cancelReasonCode` là `customer_changed_mind`, `not_delivered` (khách) hoặc ba mã của tiệm. Hai phía thấy cùng lý do và chi tiết; không trả id người hủy. `isConfirmationOverdue` và `canReportUndelivered` tính tại lúc đọc theo giờ database.
 - Không trả email, `customer_id`, password hash, `bakery_decided_by_user_id`. Chưa trả `agreed_design_url` vì cơ chế phục vụ ảnh riêng tư chưa chốt; chỉ trả id/loại/phiên bản ảnh.
 - Thời gian là UTC.
 - Mỗi SELECT kiểm tra lại user active và quyền: khách theo `orders.customer_id` + user `active`/role `customer`; tiệm theo `orders.bakery_id` của route + membership `active` + user `active`/role `bakery`.
@@ -69,12 +90,12 @@ Body đơn: `id, requestId, quoteId, bakeryId, bakeryName, status, agreedQuoteRe
 
 - Mỗi thao tác mở **một connection riêng**, không có transaction ứng dụng, không retry. Procedure tự `START TRANSACTION`/`COMMIT`.
 - Trên cùng connection, **trước CALL**:
-  1. Kiểm tra `schema_migrations` có version 6. Không có thì trả 503 `ORDER_WORKFLOW_NOT_READY`, không gọi procedure cũ. Kiểm tra lúc thao tác, không lúc startup/health; không có tự động migrate.
+  1. Kiểm tra `schema_migrations` có version 11. Không có thì trả 503 `ORDER_WORKFLOW_NOT_READY`, không gọi procedure cũ. Kiểm tra lúc thao tác, không lúc startup/health; không có tự động migrate.
   2. Accept: yêu cầu thuộc khách active và báo giá thuộc đúng yêu cầu trên route. Decision: actor là thành viên active của tiệm trên route và đơn thuộc đúng tiệm đó.
 
   Hai procedure suy ra yêu cầu/tiệm từ báo giá/đơn, nên kiểm tra route là bắt buộc. Procedure kiểm tra lại quyền dưới khóa; kiểm tra trước CALL **không** phải bảo đảm duy nhất về thời gian.
 - OUT `p_order_id` đọc kiểu `Int64`; NULL hoặc kiểu khác trả 500, không đoán id. Sau CALL, service SELECT lại đơn theo đúng phạm vi actor; không đọc lại được thì 500.
-- Lỗi nghiệp vụ chỉ được ánh xạ khi `SqlState = 45000` và `Message` khớp đúng allowlist của chính procedure đó, gồm các guard nó gọi (`OrderProcedureErrors`). Kiểm thử đối chiếu allowlist với bản có hiệu lực: accept/decide theo V006, `sp_guard_bakery_entitled` theo V005, guard khác theo install/02. Mã khác, lỗi CHECK/UNIQUE, deadlock, dữ liệu quá dài… trả 500 đã che chi tiết.
+- Lỗi nghiệp vụ chỉ được ánh xạ khi `SqlState = 45000` và `Message` khớp đúng allowlist của chính procedure đó, gồm các guard nó gọi (`OrderProcedureErrors`). Kiểm thử đối chiếu allowlist với bản có hiệu lực: accept theo V010, decide theo V006, tiến trình và hủy theo V011, `sp_guard_bakery_entitled` theo V005, guard khác theo install/02. Mã khác, lỗi CHECK/UNIQUE, deadlock, dữ liệu quá dài… trả 500 đã che chi tiết.
 - **Mất kết nối sau khi gửi CALL**: procedure có thể đã commit. Server không retry; client không gửi lại mù mà gọi `GET /api/design-requests/{requestId}/order` (khách) hoặc `GET .../orders/{orderId}` (tiệm) để đối chiếu.
 
 ### Bảng lỗi
@@ -85,7 +106,7 @@ Body đơn: `id, requestId, quoteId, bakeryId, bakeryName, status, agreedQuoteRe
 | Sai role | 403 |
 | Accept khi email chưa xác minh | 403 `EMAIL_NOT_VERIFIED` |
 | Thiếu/sai CSRF | 400 |
-| Database chưa có V006 | 503 `ORDER_WORKFLOW_NOT_READY` |
+| Database chưa có V011 | 503 `ORDER_WORKFLOW_NOT_READY` |
 | Yêu cầu không thuộc khách (`NOT_REQUEST_OWNER`, `USER_NOT_FOUND`, `USER_NOT_ACTIVE`, `USER_NOT_CUSTOMER`) | 404 `REQUEST_NOT_FOUND` |
 | Báo giá không thuộc yêu cầu (`QUOTE_NOT_FOUND`) | 404 `QUOTE_NOT_FOUND` |
 | Không phải thành viên active (`NOT_BAKERY_MEMBER`, `USER_NOT_*`, `BAKERY_NOT_FOUND` khi decide) | 404 `BAKERY_NOT_FOUND` |
@@ -96,6 +117,8 @@ Body đơn: `id, requestId, quoteId, bakeryId, bakeryName, status, agreedQuoteRe
 | `DESIGN_ASSET_*` khi accept (ảnh của báo giá không còn hợp lệ) | 409 `DESIGN_ASSET_INVALID` |
 | `BAKERY_NOT_ACTIVE` (accept gồm cả `BAKERY_NOT_FOUND`), `BAKERY_SUBSCRIPTION_INACTIVE` (chỉ accept) | 409 cùng mã |
 | `ORDER_NOT_PENDING`, `ORDER_PICKUP_PASSED` | 409 cùng mã |
+| `ORDER_NOT_CONFIRMED` (sẵn sàng), `ORDER_NOT_IN_PROGRESS` (đã giao, tiệm hủy, báo không giao bánh), `ORDER_PICKUP_NOT_REACHED` (`customer_no_show` trước giờ nhận), `ORDER_REPORT_TOO_EARLY` | 409 cùng mã |
+| `reasonCode` sai | 400 với `errors.reasonCode` |
 | Lỗi hệ thống/database ngoài dự kiến | 500 được che chi tiết |
 
 ## Migration V006 (`database/migrations/V006__order_decision_time_rules.sql`)
