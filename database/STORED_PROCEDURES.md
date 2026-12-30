@@ -21,8 +21,15 @@ Nguồn: `install/02_procedures.sql` (viết tắt **P**, kèm số dòng). Tài
 | 9 | `sp_withdraw_quote` | nghiệp vụ | **Có** | **Bắt buộc** | không |
 | 10 | `sp_accept_quote` | nghiệp vụ | **Có** | **Bắt buộc** | `p_order_id` |
 | 11 | `sp_bakery_decide_order` | nghiệp vụ | **Có** | **Bắt buộc** | không |
+| 12 | `sp_cancel_design_request` (V008) | nghiệp vụ | **Có** | **Bắt buộc** | không |
+| 13 | `sp_decline_request` (V008) | nghiệp vụ | **Có** | **Bắt buộc** | không |
+| 14 | `sp_customer_cancel_order` (V011) | nghiệp vụ | **Có** | **Bắt buộc** | không |
+| 15 | `sp_customer_report_undelivered` (V011) | nghiệp vụ | **Có** | **Bắt buộc** | không |
+| 16 | `sp_bakery_mark_order_ready` (V011) | nghiệp vụ | **Có** | **Bắt buộc** | không |
+| 17 | `sp_bakery_complete_order` (V011) | nghiệp vụ | **Có** | **Bắt buộc** | không |
+| 18 | `sp_bakery_cancel_order` (V011) | nghiệp vụ | **Có** | **Bắt buộc** | không |
 
-Nhóm tự quản lý transaction: 6 procedure nghiệp vụ (số 6-11). Lý do bắt buộc gọi trên connection không có transaction của ứng dụng đang mở: lệnh `START TRANSACTION` trong procedure sẽ ngầm `COMMIT` transaction đang mở (ghi chú P dòng 22-24). Nhóm guard không mở transaction và chỉ được gọi từ bên trong procedure nghiệp vụ, backend không nên gọi trực tiếp.
+Nhóm tự quản lý transaction: các procedure nghiệp vụ (từ số 6). Lý do bắt buộc gọi trên connection không có transaction của ứng dụng đang mở: lệnh `START TRANSACTION` trong procedure sẽ ngầm `COMMIT` transaction đang mở (ghi chú P dòng 22-24). Nhóm guard không mở transaction và chỉ được gọi từ bên trong procedure nghiệp vụ, backend không nên gọi trực tiếp.
 
 ## Quy ước chung của mọi procedure nghiệp vụ
 
@@ -30,7 +37,7 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 
 - **Xác thực khác phân quyền.** `p_actor_user_id` / `p_customer_id` do backend lấy từ phiên đăng nhập đã xác thực. Procedure chỉ kiểm tra quyền (trạng thái, vai trò, thành viên tiệm, chủ yêu cầu), không xác thực.
 - **Lỗi nghiệp vụ**: `SIGNAL SQLSTATE '45000'` với `MESSAGE_TEXT` là mã ngắn (ví dụ `QUOTE_EXPIRED`). Không đặt `MYSQL_ERRNO` nên số lỗi MySQL là mặc định của `SIGNAL` (1644) **[cần xác minh trên MySqlConnector]**.
-- **Transaction và rollback.** Cả 6 procedure nghiệp vụ có `DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END`. Mọi lỗi, kể cả lỗi hệ thống MySQL như vi phạm CHECK hoặc UNIQUE, deadlock, lock wait timeout, đều rollback toàn bộ rồi ném lại nguyên lỗi gốc. Các lỗi không phải nghiệp vụ này **không** mang SQLSTATE 45000.
+- **Transaction và rollback.** Mọi procedure nghiệp vụ có `DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END`. Mọi lỗi, kể cả lỗi hệ thống MySQL như vi phạm CHECK hoặc UNIQUE, deadlock, lock wait timeout, đều rollback toàn bộ rồi ném lại nguyên lỗi gốc. Các lỗi không phải nghiệp vụ này **không** mang SQLSTATE 45000.
 - **Thứ tự khóa thống nhất** để tránh deadlock: `design_requests → request_bakeries → quotes → orders`, sau đó khóa chia sẻ (`FOR SHARE`) `users, bakeries, bakery_members, media_assets` (qua guard).
 - **Thời gian hiện tại** `v_now` lấy sau khi giữ đủ khóa: `SYSDATE(3) - INTERVAL TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(3), NOW(3)) MICROSECOND`, tức giờ UTC thực, không phụ thuộc `time_zone` của session. Yêu cầu: gọi trực tiếp bằng `CALL`, không từ trigger hay function (P dòng 33-50).
 - **Không procedure nào trả result set.** Kết quả trả về chỉ qua `OUT` parameter (3 procedure) hoặc không trả gì (3 procedure). Backend phải truy vấn lại bằng SELECT để lấy dữ liệu sau khi gọi.
@@ -82,6 +89,8 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 
 ## 5. `sp_guard_quote_content`
 
+> **Bản có hiệu lực (local): [V009](migrations/V009__quote_rules.sql)**, chưa áp dụng lên Aiven. So với mô tả dưới: `QUOTE_INVALID_PRICE` cả khi giá có phần lẻ; thêm `QUOTE_VALIDITY_TOO_SHORT` khi `p_valid_until < p_now + 2 giờ`.
+
 - **Vị trí**: P dòng 177-202.
 - **Chức năng**: kiểm tra nội dung báo giá.
 - **Tham số** (đều `IN`, theo thứ tự): `p_price DECIMAL(12,2)`, `p_size_description VARCHAR(100)`, `p_servings SMALLINT UNSIGNED`, `p_flavor VARCHAR(200)`, `p_decoration TEXT`, `p_estimated_pickup_at DATETIME(3)`, `p_valid_until DATETIME(3)`, `p_now DATETIME(3)`.
@@ -93,6 +102,10 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 ---
 
 ## 6. `sp_send_request_to_bakery`
+
+> **Bản có hiệu lực (local): [V007](migrations/V007__request_send_rules.sql)**, chưa áp dụng lên Aiven. So với mô tả dưới đây và bản V005:
+> - Khóa `design_requests` → `users` (`FOR UPDATE`, chỉ khi yêu cầu còn `draft`) → các guard. `request_bakeries` được đọc không khóa sau khi đã giữ khóa yêu cầu; bản cũ khóa khoảng trống nên hai yêu cầu cạnh nhau gửi cùng lúc có thể deadlock.
+> - Thêm lỗi, theo thứ tự: `REQUEST_SIZE_REQUIRED` (sau `REQUEST_ALREADY_SENT`); sau guard gói và `REQUEST_PICKUP_IN_PAST` là `REQUEST_PICKUP_TOO_SOON` (< 24 giờ), `REQUEST_PICKUP_TOO_FAR` (> 12 tháng), `REQUEST_BAKERY_LIMIT` (đã có 10 dòng gửi), `CUSTOMER_OPEN_REQUEST_LIMIT` (yêu cầu `draft` và khách đã có 5 yêu cầu `open` với `pickup_at > v_now`).
 
 - **Vị trí**: P dòng 208-263.
 - **Chức năng**: khách gửi yêu cầu (`draft` hoặc `open`) cho một tiệm `active`; yêu cầu `draft` chuyển `open`.
@@ -106,6 +119,8 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 - **Lưu ý backend**: backend truyền `p_customer_id` từ claim. Yêu cầu phải đã tồn tại (INSERT `design_requests` là việc trực tiếp của backend, không có procedure). Mỗi lần gọi gửi một tiệm; gửi nhiều tiệm là nhiều lần gọi, mỗi lần một transaction độc lập, nên có thể thành công một phần. Có thể gọi lại an toàn: lần trùng báo `REQUEST_ALREADY_SENT`.
 
 ## 7. `sp_create_quote`
+
+> **Bản có hiệu lực (local): [V008](migrations/V008__request_responses.sql)**, chưa áp dụng lên Aiven. So với bản V005: thêm `REQUEST_OVERDUE` khi `design_requests.pickup_at <= v_now`, sau guard gói và trước guard nội dung.
 
 - **Vị trí**: P dòng 265-350.
 - **Chức năng**: tiệm gửi báo giá đầu tiên, hoặc báo giá mới sau khi đã rút phiên bản trước.
@@ -138,6 +153,8 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 
 ## 8. `sp_revise_quote`
 
+> **Bản có hiệu lực (local): [V008](migrations/V008__request_responses.sql)**: thêm `REQUEST_OVERDUE` như `sp_create_quote`. Rút báo giá không kiểm tra quá hạn.
+
 - **Vị trí**: P dòng 352-443.
 - **Chức năng**: sửa báo giá bằng cách tạo phiên bản mới; phiên bản được sửa phải đang là `submitted`.
 - **Tham số theo thứ tự**: `p_quote_id BIGINT`, `p_actor_user_id BIGINT`, `p_price DECIMAL(12,2)`, `p_size_description VARCHAR(100)`, `p_servings SMALLINT UNSIGNED`, `p_flavor VARCHAR(200)`, `p_decoration TEXT`, `p_inscription VARCHAR(200)`, `p_note TEXT`, `p_estimated_pickup_at DATETIME(3)`, `p_valid_until DATETIME(3)`, `p_design_asset_id BIGINT` (tất cả `IN`), rồi `p_new_quote_id BIGINT` (**OUT**). Tổng 13 tham số. So với `sp_create_quote`, không có `p_request_id`, `p_bakery_id` (suy ra từ báo giá).
@@ -151,6 +168,8 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 
 ## 9. `sp_withdraw_quote`
 
+> **Bản có hiệu lực (local): [V009](migrations/V009__quote_rules.sql)**, chưa áp dụng lên Aiven. Thêm tham số thứ ba `IN p_reason VARCHAR(500)` bắt buộc (`QUOTE_WITHDRAW_REASON_REQUIRED`, kiểm tra trước khi mở transaction) và ghi `quotes.withdraw_reason`.
+
 - **Vị trí**: P dòng 445-487.
 - **Chức năng**: tiệm rút phiên bản hiện hành (`submitted`). Cho phép cả khi tiệm không còn `active`; thành viên phải còn `active`.
 - **Tham số**: `IN p_quote_id BIGINT`, `IN p_actor_user_id BIGINT`.
@@ -162,7 +181,15 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 - **Khóa**: `design_requests` rồi `quotes`.
 - **Lưu ý**: không kiểm tra trạng thái yêu cầu, không đổi `request_bakeries.status`. Sau khi rút, `request_bakeries.status` vẫn là `quoted` **[cần xác minh có phải ý định thiết kế không]**. Muốn báo giá lại thì gọi `sp_create_quote`.
 
+> **Bản có hiệu lực của mục 10–11.** V005 tạo lại `sp_accept_quote` (thêm `sp_guard_bakery_entitled`). Migration [V006](migrations/V006__order_decision_time_rules.sql) tạo lại cả hai procedure, chỉ thêm các điểm sau; mọi phần khác giữ nguyên:
+> - accept lấy lại `v_now` sau guard gói (guard đọc `FOR SHARE`, có thể chờ khóa), dùng giá trị đó cho `QUOTE_EXPIRED` và cho mã mới `QUOTE_PICKUP_PASSED` (giờ nhận đã qua);
+> - decide: reject cần `p_reason` không rỗng sau TRIM (`ORDER_REJECTION_REASON_REQUIRED`), confirm bị chặn khi `v_now >= agreed_pickup_at` (`ORDER_PICKUP_PASSED`).
+>
+> **V006 đã áp dụng lên Aiven ngày 02/11/2026**; không chạy lại. Đã đối chiếu hai định nghĩa trên server với V006; sau đó [nghiệm thu ghi Orders trên Aiven](../docs/AIVEN_ORDERS_ACCEPTANCE_2026-11-02.md) qua API với email mô phỏng Resend đạt 83 kiểm tra. Mô tả bên dưới là bản install/02, cần đọc cùng bổ sung này. Xem [ORDERS](../docs/ORDERS.md) và [báo cáo triển khai](../docs/AIVEN_V006_DEPLOYMENT_2026-11-02.md).
+
 ## 10. `sp_accept_quote`
+
+> **Bản có hiệu lực (local): [V010](migrations/V010__order_contact.sql)**, chưa áp dụng lên Aiven. Thêm `IN p_recipient_name VARCHAR(150)`, `IN p_recipient_phone VARCHAR(20)` trước `p_order_id`, bắt buộc (`ORDER_CONTACT_REQUIRED`), và ghi vào đơn. Phần khác giữ nguyên bản V006.
 
 - **Vị trí**: P dòng 489-603.
 - **Chức năng**: khách chọn báo giá và tạo đơn kèm bản chốt trong một transaction.
@@ -190,6 +217,22 @@ Từ P dòng 11-51 và cấu trúc từng procedure:
 
 ---
 
+## 12. `sp_cancel_design_request` (V008)
+
+- **Chức năng**: khách hủy yêu cầu `draft`/`open` của mình; mọi báo giá `submitted` chuyển `not_selected`.
+- **Tham số**: `IN p_request_id BIGINT`, `IN p_customer_id BIGINT`, `IN p_reason VARCHAR(500)` (tùy chọn, rỗng thành NULL).
+- **Lỗi** theo thứ tự: `INVALID_ARGUMENT`; `REQUEST_NOT_FOUND`; guard khách; `NOT_REQUEST_OWNER`; `REQUEST_NOT_OPEN`.
+- **Khóa**: `design_requests` rồi `quotes`. Đồng thời với `sp_accept_quote`: chỉ một thao tác có hiệu lực, thao tác sau nhận `REQUEST_NOT_OPEN`.
+
+## 13. `sp_decline_request` (V008)
+
+- **Chức năng**: thành viên active của tiệm từ chối yêu cầu đang mở. Không kiểm tra trạng thái tiệm hay gói.
+- **Tham số**: `IN p_request_id BIGINT`, `IN p_bakery_id BIGINT`, `IN p_actor_user_id BIGINT`, `IN p_reason VARCHAR(500)` (bắt buộc).
+- **Lỗi** theo thứ tự: `INVALID_ARGUMENT`; `DECLINE_REASON_REQUIRED`; `REQUEST_NOT_FOUND`; guard thành viên; `REQUEST_NOT_SENT_TO_BAKERY`; `REQUEST_DECLINED_BY_BAKERY`; `REQUEST_NOT_OPEN`; `QUOTE_MUST_BE_WITHDRAWN`.
+- **Khóa**: `design_requests` rồi `request_bakeries`. Đồng thời với `sp_create_quote`: chỉ một thao tác có hiệu lực.
+
+---
+
 ## Khoảng trống: thao tác không có procedure
 
 Các việc sau backend phải làm bằng câu lệnh trực tiếp (cần quyền trong `security/app_user_grants.sql`) hoặc chưa được hỗ trợ:
@@ -197,12 +240,28 @@ Các việc sau backend phải làm bằng câu lệnh trực tiếp (cần quy�
 | Việc | Hiện trạng |
 | --- | --- |
 | Đăng ký, đăng nhập, đổi mật khẩu | Không có procedure; ghi trực tiếp `users` (script quyền cho INSERT/UPDATE) |
-| Tạo, sửa yêu cầu, hủy yêu cầu | Không có procedure; ghi trực tiếp `design_requests` |
+| Tạo, sửa yêu cầu | Không có procedure; ghi trực tiếp `design_requests` |
 | Tạo `media_assets` | Không có procedure; chỉ INSERT |
 | Quản lý tiệm, thành viên, mẫu bánh | Không có procedure |
-| Tiệm đánh dấu đã xem hoặc từ chối yêu cầu (`request_bakeries` → `viewed`/`declined`) | Không có procedure; script quyền cho UPDATE vài cột |
-| Đơn → `ready`, `picked_up`, `cancelled` | Không có procedure; script quyền cho UPDATE `status`, `picked_up_at`, `cancelled_at`, `updated_at` |
+| Tiệm ghi nhận đã xem (`request_bakeries` `pending` → `viewed`) | Không có procedure; backend UPDATE một câu, có điều kiện `status = 'pending'` |
 | Danh sách, chi tiết, tìm kiếm | Không có procedure; đọc bằng SELECT |
+
+## 14–18. Tiến trình và hủy đơn
+
+> Migration [V011](migrations/V011__order_lifecycle.sql), mới có ở local, chưa áp dụng lên Aiven.
+
+| Procedure | Tham số | Từ → sang | Mã lỗi riêng |
+| --- | --- | --- | --- |
+| `sp_customer_cancel_order` | `p_order_id, p_customer_id, p_reason` | `pending_confirmation` → `cancelled` | `ORDER_NOT_PENDING` |
+| `sp_customer_report_undelivered` | `p_order_id, p_customer_id` | `confirmed`, `ready` → `cancelled` | `ORDER_NOT_IN_PROGRESS`, `ORDER_REPORT_TOO_EARLY` |
+| `sp_bakery_mark_order_ready` | `p_order_id, p_actor_user_id` | `confirmed` → `ready` | `ORDER_NOT_CONFIRMED` |
+| `sp_bakery_complete_order` | `p_order_id, p_actor_user_id` | `confirmed`, `ready` → `picked_up` | `ORDER_NOT_IN_PROGRESS` |
+| `sp_bakery_cancel_order` | `p_order_id, p_actor_user_id, p_reason_code, p_detail` | `confirmed`, `ready` → `cancelled` | `INVALID_CANCEL_REASON`, `ORDER_NOT_IN_PROGRESS`, `ORDER_PICKUP_NOT_REACHED` |
+
+- **Mã lỗi chung**: `INVALID_ARGUMENT`, `ORDER_NOT_FOUND` và mã của guard; phía khách thêm `NOT_ORDER_OWNER`.
+- **Khóa**: `design_requests` rồi `orders`, như `sp_bakery_decide_order`, nên các thao tác đồng thời chỉ một có hiệu lực.
+- **Phạm vi tiệm**: procedure suy ra tiệm từ đơn, backend phải kiểm tra đơn thuộc đúng tiệm trên route trước khi gọi.
+- Procedure của tiệm không gọi `sp_guard_bakery_active` hay `sp_guard_bakery_entitled`. Các thao tác hủy đưa yêu cầu về `cancelled`, không ghi `design_requests.cancelled_at`.
 
 ## Chung: lưu ý khi gọi từ backend
 
