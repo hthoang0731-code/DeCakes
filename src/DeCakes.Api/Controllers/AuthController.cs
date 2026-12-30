@@ -18,6 +18,7 @@ public sealed record CsrfTokenResponse(string Token, string HeaderName);
 public class AuthController(
     IAccountService accounts,
     IAccountSecurityService security,
+    PasswordResetDispatcher passwordResets,
     IAntiforgery antiforgery,
     ILogger<AuthController> logger) : ControllerBase
 {
@@ -147,29 +148,30 @@ public class AuthController(
     public async Task<IActionResult> ConfirmEmail(ConfirmEmailRequest request, CancellationToken cancellationToken) =>
         await security.ConfirmEmailAsync(request, cancellationToken) ? NoContent() : InvalidToken();
 
-    /// <summary>Luôn trả 202 không có nội dung khi email đúng định dạng, dù tài khoản có tồn tại hay không.</summary>
+    /// <summary>
+    /// Trả 202 không có nội dung khi email đúng định dạng, trước khi tra tài khoản và gửi email (chạy ở nền), nên cả nội
+    /// dung lẫn thời gian phản hồi không cho biết tài khoản có tồn tại hay không. 503 khi hàng đợi đầy, với mọi email.
+    /// </summary>
     [HttpPost("password/forgot")]
     [AllowAnonymous]
     [EnableRateLimiting(AuthDefaults.RecoveryRateLimitPolicy)]
     [ProducesResponseType(StatusCodes.Status202Accepted)]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> ForgotPassword(ForgotPasswordRequest request, CancellationToken cancellationToken)
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
+    public IActionResult ForgotPassword(ForgotPasswordRequest request)
     {
-        switch (await security.ForgotPasswordAsync(request, cancellationToken))
+        if (AccountSecurityService.ValidateForgotPassword(request) is { } invalid)
         {
-            case ForgotPasswordResult.Accepted accepted:
-                if (accepted.Outcome == EmailDispatchOutcome.DeliveryFailed)
-                {
-                    // Không ghi email hay token.
-                    logger.LogWarning("Không gửi được email đặt lại mật khẩu.");
-                }
-
-                return Accepted();
-            case ForgotPasswordResult.ValidationFailed failed:
-                return ValidationProblem(new ValidationProblemDetails(ToDictionary(failed.Errors)));
-            default:
-                throw new InvalidOperationException("Kết quả quên mật khẩu không xác định.");
+            return ValidationProblem(new ValidationProblemDetails(ToDictionary(invalid.Errors)));
         }
+
+        if (passwordResets.TryEnqueue(request))
+        {
+            return Accepted();
+        }
+
+        logger.LogWarning("Hàng đợi quên mật khẩu đầy hoặc đang dừng.");
+        return Coded(StatusCodes.Status503ServiceUnavailable, "EMAIL_DELIVERY_UNAVAILABLE", "Chưa gửi được email. Thử lại sau.");
     }
 
     /// <summary>Đặt mật khẩu mới bằng token; mọi phiên đã cấp của user mất hiệu lực. Không tự đăng nhập.</summary>

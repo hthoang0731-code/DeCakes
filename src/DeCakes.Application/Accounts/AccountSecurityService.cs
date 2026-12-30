@@ -13,7 +13,9 @@ public interface IAccountSecurityService
 
     /// <summary>
     /// Kết quả với client luôn như nhau dù email có tồn tại hay không; <see cref="ForgotPasswordResult.Accepted.Outcome"/>
-    /// chỉ dùng để ghi log nội bộ, không trả ra HTTP.
+    /// chỉ dùng để ghi log nội bộ, không trả ra HTTP. Thời gian chạy khác nhau giữa email có và không có tài khoản nên
+    /// không được chờ hàm này trong HTTP request: kiểm tra bằng <see cref="AccountSecurityService.ValidateForgotPassword"/>,
+    /// trả lời, rồi chạy ở nền.
     /// </summary>
     Task<ForgotPasswordResult> ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken cancellationToken);
 
@@ -100,15 +102,20 @@ public sealed class AccountSecurityService(
         AccountTokens.TryHash(request.Token, out var hash)
         && await store.ConfirmEmailAsync(hash, Now(), cancellationToken);
 
+    /// <summary>Lỗi định dạng của yêu cầu quên mật khẩu, null khi hợp lệ. Không tra tài khoản.</summary>
+    public static ForgotPasswordResult.ValidationFailed? ValidateForgotPassword(ForgotPasswordRequest request) =>
+        AccountService.NormalizeEmail(request.Email) is { } email && AccountService.IsValidEmail(email)
+            ? null
+            : new ForgotPasswordResult.ValidationFailed(new Dictionary<string, string[]> { ["email"] = ["Email không hợp lệ."] });
+
     public async Task<ForgotPasswordResult> ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken cancellationToken)
     {
-        var email = AccountService.NormalizeEmail(request.Email);
-        if (email is null || !AccountService.IsValidEmail(email))
+        if (ValidateForgotPassword(request) is { } invalid)
         {
-            return new ForgotPasswordResult.ValidationFailed(new Dictionary<string, string[]> { ["email"] = ["Email không hợp lệ."] });
+            return invalid;
         }
 
-        var credentials = await users.FindByEmailAsync(email, cancellationToken);
+        var credentials = await users.FindByEmailAsync(AccountService.NormalizeEmail(request.Email)!, cancellationToken);
         var account = credentials?.Account;
         if (account is null || account.Status != UserStatuses.Active || account.IsDemo || !SystemRoles.IsKnown(account.Role))
         {

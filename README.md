@@ -136,7 +136,7 @@ Dùng bảng `users` hiện có, không thêm bảng Identity. Mật khẩu hash
 | `GET /api/auth/me` | User hiện tại `{ id, email, fullName, phone, role, emailVerified }`; 401 nếu chưa đăng nhập | | |
 | `POST /api/auth/email-verification/resend` | Đã đăng nhập. 202; 409 `EMAIL_ALREADY_VERIFIED`; 429 `EMAIL_RESEND_THROTTLED`; 503 `EMAIL_DELIVERY_UNAVAILABLE` | Bắt buộc | Khôi phục |
 | `POST /api/auth/email-verification/confirm` | `{ token }` → 204; mọi token không dùng được → 400 `TOKEN_INVALID` | Bắt buộc | Khôi phục |
-| `POST /api/auth/password/forgot` | `{ email }` → luôn 202 không nội dung (email sai định dạng → 400) | Bắt buộc | Khôi phục |
+| `POST /api/auth/password/forgot` | `{ email }` → 202 không nội dung, trả ngay trước khi tra tài khoản và gửi email (email sai định dạng → 400; hàng đợi đầy → 503 `EMAIL_DELIVERY_UNAVAILABLE`, với mọi email) | Bắt buộc | Khôi phục |
 | `POST /api/auth/password/reset` | `{ token, newPassword }` → 204; mật khẩu sai quy tắc → 400 validation (token không bị tiêu thụ); token không dùng được → 400 `TOKEN_INVALID` | Bắt buộc | Khôi phục |
 | `POST /api/auth/password/change` | Đã đăng nhập. `{ currentPassword, newPassword }` → 204 + cookie mới; 400 `CURRENT_PASSWORD_INVALID`; 409 `PASSWORD_CHANGED_CONCURRENTLY` | Bắt buộc | Có |
 
@@ -152,7 +152,8 @@ Cần [V003](database/migrations/V003__account_security.sql) và [grants](databa
 - Mức truy cập khi chưa xác minh: đăng nhập, `/me`, đổi mật khẩu, gửi lại email, đọc dữ liệu của mình. Bị chặn (403 `EMAIL_NOT_VERIFIED`): customer tạo/gửi yêu cầu; owner gửi hồ sơ duyệt, mời staff và checkout; customer chọn báo giá tạo đơn. Thao tác đơn của tiệm chưa yêu cầu xác minh email.
 - Tài khoản cũ: giữ `email_verified_at = NULL` (không tự đánh dấu), vẫn đăng nhập và tự xác minh. Admin (kể cả tạo bằng bootstrap) không bị chặn ở API Admin hiện có; **đề xuất** khi có email thật: admin tự xác minh qua cùng luồng, sau đó mới bật yêu cầu xác minh cho thao tác ghi của Admin.
 - Gửi email: `ResendAccountEmailSender` gọi `POST https://api.resend.com/emails` bằng `HttpClient`, chỉ khi có `App:PublicBaseUrl` (HTTPS), `Email:From`, `Email:Resend:ApiKey` (đặt bằng user-secrets/biến môi trường). Thiếu cấu hình: không gọi mạng, coi như gửi thất bại; ứng dụng và health vẫn chạy. Request có header `User-Agent` (Resend trả 403 nếu thiếu; trước 01/11/2026 adapter không gửi header này). Log chỉ gồm loại email, id email Resend trả về (`Resend đã nhận email …, id …`), mã HTTP + tên lỗi Resend, tên khóa cấu hình còn thiếu; không có địa chỉ email, token, link hay khóa. **Chưa kiểm chứng với tài khoản/domain Resend thật** — xem mục Cấu hình email bên dưới.
-- Rủi ro còn lại: thời gian phản hồi của quên mật khẩu khác nhau giữa email có và không có tài khoản (ghi DB + gọi dịch vụ email đồng bộ); cần hàng đợi gửi nền nếu muốn che hoàn toàn. Đổi mật khẩu và đặt lại mật khẩu đồng thời trên cùng user có thể bị InnoDB phát hiện deadlock và rollback một bên (500, không ghi dở).
+- Quên mật khẩu chạy ở nền (`PasswordResetDispatcher`, hàng đợi trong bộ nhớ, tối đa 500 yêu cầu, 4 yêu cầu cùng lúc), nên thời gian phản hồi không phụ thuộc email có tài khoản hay không. Dừng ứng dụng bình thường thì làm nốt trong thời gian chờ tắt của host; tiến trình chết đột ngột thì mất yêu cầu đang chờ, người dùng gửi lại.
+- Rủi ro còn lại: đăng ký vẫn trả 409 khi email đã dùng. Đổi mật khẩu và đặt lại mật khẩu đồng thời trên cùng user có thể bị InnoDB phát hiện deadlock và rollback một bên (500, không ghi dở).
 
 Quy trình gọi từ frontend (cùng origin, HTTPS, gửi kèm cookie):
 

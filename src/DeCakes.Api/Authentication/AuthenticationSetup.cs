@@ -76,6 +76,9 @@ public static class AuthenticationSetup
             options.Cookie.Path = "/";
         });
 
+        services.AddSingleton<PasswordResetDispatcher>();
+        services.AddHostedService(provider => provider.GetRequiredService<PasswordResetDispatcher>());
+
         services.Configure<AuthRateLimitOptions>(configuration.GetSection("Auth:RateLimit"));
         services.Configure<RecoveryRateLimitOptions>(configuration.GetSection("Auth:RecoveryRateLimit"));
         services.AddRateLimiter(options =>

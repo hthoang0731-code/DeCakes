@@ -42,6 +42,10 @@ public class AccountSecurityApiTests
         return client;
     }
 
+    /// <summary>Chờ xử lý hết yêu cầu quên mật khẩu đã xếp hàng; sau đó hàng đợi không nhận thêm.</summary>
+    private static Task DrainPasswordResetsAsync(TestApp app) =>
+        app.Services.GetRequiredService<PasswordResetDispatcher>().StopAsync(CancellationToken.None);
+
     private static object DesignRequestBody() => new
     {
         title = "Bánh sinh nhật",
@@ -143,7 +147,7 @@ public class AccountSecurityApiTests
             case "expired": app.Time.Advance(AccountSecurityService.EmailVerificationLifetime); break;
             case "wrong-purpose":
                 Assert.Equal(HttpStatusCode.Accepted, (await PostAsync(session, "/api/auth/password/forgot", new { email = "a@example.com" })).StatusCode);
-                token = app.Emails.Last("reset").Token;
+                token = (await app.Emails.WaitAsync("reset")).Token;
                 break;
             case "revoked-by-resend":
                 app.Time.Advance(AccountSecurityService.IssueCooldown + TimeSpan.FromSeconds(1));
@@ -255,8 +259,56 @@ public class AccountSecurityApiTests
         }
 
         Assert.All(bodies, b => Assert.Equal((HttpStatusCode.Accepted, ""), b));
+        await DrainPasswordResetsAsync(app);
         var sent = Assert.Single(app.Emails.Sent);
         Assert.Equal(("reset", "active@example.com"), (sent.Kind, sent.To));
+    }
+
+    [Fact]
+    public async Task Forgot_password_answers_before_the_email_provider_does_and_shutdown_finishes_queued_work()
+    {
+        using var app = new TestApp();
+        app.AddUser("a@example.com", Password);
+        using var client = app.CreateApiClient();
+        var provider = new TaskCompletionSource();
+        app.Emails.Hold = provider.Task;
+
+        var response = await PostAsync(client, "/api/auth/password/forgot", new { email = "a@example.com" }).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Empty(app.Emails.Sent);
+
+        var drained = DrainPasswordResetsAsync(app);
+        Assert.False(drained.IsCompleted);
+        provider.SetResult();
+        await drained;
+        Assert.Equal("a@example.com", Assert.Single(app.Emails.Sent).To);
+
+        // Đang dừng: không nhận thêm và không báo thành công giả, với mọi email như nhau.
+        foreach (var email in new[] { "a@example.com", "unknown@example.com" })
+        {
+            var refused = await PostAsync(client, "/api/auth/password/forgot", new { email });
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+            Assert.Equal("EMAIL_DELIVERY_UNAVAILABLE", await CodeAsync(refused));
+        }
+    }
+
+    [Fact]
+    public async Task One_failing_forgot_password_request_does_not_stop_the_queue()
+    {
+        using var app = new TestApp();
+        app.AddUser("a@example.com", Password);
+        app.AddUser("b@example.com", Password);
+        using var client = app.CreateApiClient();
+        app.Emails.Hold = Task.FromException(new InvalidOperationException("lỗi ngoài dự kiến"));
+        await PostAsync(client, "/api/auth/password/forgot", new { email = "a@example.com" });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (app.Emails.Attempts.Count == 0) await Task.Delay(10, timeout.Token);
+
+        app.Emails.Hold = Task.CompletedTask;
+        await PostAsync(client, "/api/auth/password/forgot", new { email = "b@example.com" });
+
+        Assert.Equal("b@example.com", (await app.Emails.WaitAsync("reset")).To);
     }
 
     [Fact]
@@ -284,6 +336,7 @@ public class AccountSecurityApiTests
         var response = await PostAsync(client, "/api/auth/password/forgot", new { email = "a@example.com" });
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        await DrainPasswordResetsAsync(app);
         Assert.Empty(app.Emails.Sent);
         var attempt = Assert.Single(app.Emails.Attempts);
         Assert.Contains(logs.Messages, m => m.Contains("đặt lại mật khẩu", StringComparison.Ordinal));
@@ -315,7 +368,7 @@ public class AccountSecurityApiTests
         using var anonymous = app.CreateApiClient();
 
         await PostAsync(anonymous, "/api/auth/password/forgot", new { email = "a@example.com" });
-        var token = app.Emails.Last("reset").Token;
+        var token = (await app.Emails.WaitAsync("reset")).Token;
         var reset = await PostAsync(anonymous, "/api/auth/password/reset", new { token, newPassword = NewPassword });
 
         Assert.Equal(HttpStatusCode.NoContent, reset.StatusCode);
@@ -338,7 +391,7 @@ public class AccountSecurityApiTests
         app.AddUser("a@example.com", Password);
         using var client = app.CreateApiClient();
         await PostAsync(client, "/api/auth/password/forgot", new { email = "a@example.com" });
-        var token = app.Emails.Last("reset").Token;
+        var token = (await app.Emails.WaitAsync("reset")).Token;
 
         var invalid = await PostAsync(client, "/api/auth/password/reset", new { token, newPassword = "ngan" });
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
@@ -358,7 +411,7 @@ public class AccountSecurityApiTests
         var id = app.AddUser("a@example.com", Password, emailVerified: false);
         using var client = app.CreateApiClient();
         await PostAsync(client, "/api/auth/password/forgot", new { email = "a@example.com" });
-        var token = app.Emails.Last("reset").Token;
+        var token = (await app.Emails.WaitAsync("reset")).Token;
         var originalHash = app.Store.Get(id).PasswordHash;
 
         switch (scenario)
@@ -367,7 +420,7 @@ public class AccountSecurityApiTests
             case "superseded":
                 app.Time.Advance(AccountSecurityService.IssueCooldown + TimeSpan.FromSeconds(1));
                 await PostAsync(client, "/api/auth/password/forgot", new { email = "a@example.com" });
-                Assert.NotEqual(token, app.Emails.Last("reset").Token);
+                Assert.NotEqual(token, (await app.Emails.WaitAsync("reset", 2)).Token);
                 break;
             case "disabled-user": app.Store.Update(id, a => a with { Status = UserStatuses.Disabled }); break;
             case "verification-token":
@@ -411,7 +464,7 @@ public class AccountSecurityApiTests
             await PostAsync(client, "/api/auth/password/forgot", new { email = "a@example.com" });
         }
 
-        var token = app.Emails.Last("reset").Token;
+        var token = (await app.Emails.WaitAsync("reset")).Token;
         var clients = Enumerable.Range(0, 8).Select(_ => app.CreateApiClient()).ToList();
         var csrf = await Task.WhenAll(clients.Select(c => c.GetCsrfTokenAsync()));
 
