@@ -92,7 +92,8 @@ try
         await Task.WhenAll(output, error);
         if (init.ExitCode != 0) throw new InvalidOperationException("MySQL initialization failed.");
     }
-    var mysqlPort = FreePort();
+    if (keep) KeptData.EnsurePortIsFree();
+    var mysqlPort = keep ? KeptData.Port : FreePort();
     // Mật khẩu root mới cho mỗi lượt. Dữ liệu giữ lại đã có mật khẩu cũ (không lưu ở đâu) nên MySQL tự đặt lại lúc khởi động
     // bằng init-file trong thư mục tạm của lượt chạy; file bị xóa ngay khi MySQL sẵn sàng.
     var password = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
@@ -197,6 +198,7 @@ try
         await using var change = new MySqlCommand($"ALTER USER '{fixture.UserName}'@'%' IDENTIFIED BY @password", connection);
         change.Parameters.AddWithValue("@password", backendPassword);
         await change.ExecuteNonQueryAsync();
+        if (kept is not null) await kept.PrepareViewerAsync(connection, fixture.DatabaseName);
     }
     var backend = new MySqlConnectionStringBuilder(administrator.ConnectionString)
     {

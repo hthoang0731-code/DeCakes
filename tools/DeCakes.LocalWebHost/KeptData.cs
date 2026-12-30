@@ -1,6 +1,10 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using DeCakes.Infrastructure.Tests.MySql;
+using MySqlConnector;
 
 /// <summary>Lỗi của dữ liệu local được giữ lại; thông điệp in được ra terminal (không chứa bí mật).</summary>
 sealed class KeptDataException(string message) : Exception(message);
@@ -14,6 +18,11 @@ sealed class KeptDataException(string message) : Exception(message);
 /// </summary>
 sealed class KeptData : IDisposable
 {
+    /// <summary>Cổng cố định để công cụ xem database (DBeaver) lưu được kết nối.</summary>
+    public const int Port = 3308;
+
+    private const string ViewerUser = "dbeaver";
+
     private readonly FileStream _lock;
     private readonly string _backup;
     private readonly string _discarded;
@@ -58,6 +67,36 @@ sealed class KeptData : IDisposable
         File.WriteAllText(temporary, SchemaScript.LatestVersion.ToString(CultureInfo.InvariantCulture));
         File.Move(temporary, _versionFile, overwrite: true);
         Delete(_discarded);
+    }
+
+    public static void EnsurePortIsFree()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, Port);
+        try { listener.Start(); }
+        catch (SocketException) { throw new KeptDataException($"Cổng {Port} đang được chương trình khác dùng. Đóng chương trình đó rồi chạy lại."); }
+    }
+
+    /// <summary>
+    /// Tài khoản riêng cho DBeaver: xem và sửa dữ liệu của đúng database local, không đổi được cấu trúc hay tài khoản.
+    /// Mật khẩu ngẫu nhiên, giữ nguyên giữa các lần chạy, chỉ nằm trong file cạnh dữ liệu (ngoài hai repo).
+    /// </summary>
+    public async Task PrepareViewerAsync(MySqlConnection administrator, string database)
+    {
+        var file = Path.Combine(Root, "dbeaver-password.txt");
+        if (!File.Exists(file)) await File.WriteAllTextAsync(file, RandomNumberGenerator.GetHexString(32, lowercase: true));
+        var password = (await File.ReadAllTextAsync(file)).Trim();
+        foreach (var sql in new[]
+                 {
+                     $"DROP USER IF EXISTS '{ViewerUser}'@'localhost'",
+                     $"CREATE USER '{ViewerUser}'@'localhost' IDENTIFIED BY @password",
+                     $"GRANT SELECT, INSERT, UPDATE, DELETE, SHOW VIEW ON `{database}`.* TO '{ViewerUser}'@'localhost'",
+                     $"GRANT SHOW_ROUTINE ON *.* TO '{ViewerUser}'@'localhost'",
+                 })
+        {
+            await using var command = new MySqlCommand(sql, administrator);
+            command.Parameters.AddWithValue("@password", password);
+            await command.ExecuteNonQueryAsync();
+        }
     }
 
     public void Dispose() => _lock.Dispose();
