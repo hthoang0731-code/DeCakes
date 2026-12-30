@@ -1,5 +1,5 @@
 using System.Net.Mail;
-using System.Text;
+using DeCakes.Application.Common;
 using DeCakes.Domain.Accounts;
 
 namespace DeCakes.Application.Accounts;
@@ -84,8 +84,8 @@ public sealed class AccountService(IUserAccountStore store, IPasswordHashService
             return new LoginResult.InvalidCredentials();
         }
 
-        var email = NormalizeEmail(request.Email)!;
-        var credentials = email.Length <= EmailMaxLength
+        var email = NormalizeEmail(request.Email);
+        var credentials = email is { Length: <= EmailMaxLength }
             ? await store.FindByEmailAsync(email, cancellationToken)
             : null;
 
@@ -152,7 +152,7 @@ public sealed class AccountService(IUserAccountStore store, IPasswordHashService
     /// <summary>Họ tên bắt buộc: trim, NFC, tối đa 150 ký tự, không ký tự điều khiển.</summary>
     public static string? NormalizeFullName(string? value, IDictionary<string, string[]> errors)
     {
-        var fullName = value?.Trim().Normalize(NormalizationForm.FormC);
+        var fullName = value is null ? null : UnicodeText.ToNfcOrNull(value.Trim());
         if (string.IsNullOrEmpty(fullName) || fullName.Length > FullNameMaxLength || fullName.Any(char.IsControl))
         {
             errors["fullName"] = [$"Họ tên là bắt buộc và tối đa {FullNameMaxLength} ký tự."];
@@ -179,11 +179,14 @@ public sealed class AccountService(IUserAccountStore store, IPasswordHashService
     public static bool IsValidPassword(string? password) =>
         password is not null && password.Length >= PasswordMinLength && password.Length <= PasswordMaxLength;
 
-    /// <summary>Trim, Unicode NFC, chữ thường bất biến. Dùng chung cho đăng ký và đăng nhập.</summary>
+    /// <summary>
+    /// Trim, Unicode NFC, chữ thường bất biến. Dùng chung cho đăng ký và đăng nhập.
+    /// Null khi rỗng hoặc có dải dấu tổ hợp dài bất thường.
+    /// </summary>
     public static string? NormalizeEmail(string? email)
     {
         var trimmed = email?.Trim();
-        return string.IsNullOrEmpty(trimmed) ? null : trimmed.Normalize(NormalizationForm.FormC).ToLowerInvariant();
+        return string.IsNullOrEmpty(trimmed) ? null : UnicodeText.ToNfcOrNull(trimmed)?.ToLowerInvariant();
     }
 
     public static bool IsValidEmail(string email) =>

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using DeCakes.Application.Accounts;
+using DeCakes.Application.Common;
 
 namespace DeCakes.Application.BakeryOnboarding;
 
@@ -26,7 +27,7 @@ public static class BakeryProfileRules
             errors["name"] = [$"Tên tiệm là bắt buộc và tối đa {NameMaxLength} ký tự."];
         }
 
-        var description = string.IsNullOrWhiteSpace(input.Description) ? null : input.Description.Trim().Normalize(NormalizationForm.FormC);
+        var description = Nfc(input.Description, "description", errors);
         if (description is not null && Encoding.UTF8.GetByteCount(description) > DescriptionMaxBytes)
         {
             errors["description"] = [$"Mô tả tối đa {DescriptionMaxBytes} byte UTF-8."];
@@ -71,12 +72,21 @@ public static class BakeryProfileRules
 
     private static string? SingleLine(string? value, string field, int maxLength, IDictionary<string, string[]> errors)
     {
-        var text = string.IsNullOrWhiteSpace(value) ? null : value.Trim().Normalize(NormalizationForm.FormC);
+        var text = Nfc(value, field, errors);
         if (text is not null && (text.Length > maxLength || text.Any(char.IsControl)))
         {
             errors[field] = [$"Tối đa {maxLength} ký tự, không có ký tự điều khiển."];
         }
 
+        return text;
+    }
+
+    private static string? Nfc(string? value, string field, IDictionary<string, string[]> errors)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+
+        var text = UnicodeText.ToNfcOrNull(value.Trim());
+        if (text is null) errors[field] = [UnicodeText.TooManyMarksMessage];
         return text;
     }
 }

@@ -1,4 +1,4 @@
-using System.Text;
+using DeCakes.Application.Common;
 using DeCakes.Domain.BakeryOnboarding;
 using DeCakes.Domain.Subscriptions;
 
@@ -38,8 +38,13 @@ public sealed class BakeryReviewService(IBakeryOnboardingStore store, TimeProvid
             errors["decision"] = ["decision phải là approve, request_changes hoặc reject."];
         }
 
-        var reason = string.IsNullOrWhiteSpace(request.Reason) ? null : request.Reason.Trim().Normalize(NormalizationForm.FormC);
-        if (reason is not null && (reason.Length > ReasonMaxLength || reason.Any(c => char.IsControl(c) && c is not '\n' and not '\r')))
+        var hasReason = !string.IsNullOrWhiteSpace(request.Reason);
+        var reason = hasReason ? UnicodeText.ToNfcOrNull(request.Reason!.Trim()) : null;
+        if (hasReason && reason is null)
+        {
+            errors["reason"] = [UnicodeText.TooManyMarksMessage];
+        }
+        else if (reason is not null && (reason.Length > ReasonMaxLength || reason.Any(c => char.IsControl(c) && c is not '\n' and not '\r')))
         {
             errors["reason"] = [$"Lý do tối đa {ReasonMaxLength} ký tự."];
         }

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using DeCakes.Application.Common;
 
 namespace DeCakes.Application.Quotes;
 
@@ -95,7 +96,13 @@ public static partial class QuoteValidator
         try
         {
             // UTF-16 lỗi (surrogate lẻ) sẽ bị driver thay bằng U+FFFD, tức âm thầm đổi dữ liệu: từ chối thay vì lưu sai.
-            value = value.Normalize(NormalizationForm.FormC);
+            value = UnicodeText.ToNfcOrNull(value);
+            if (value is null)
+            {
+                errors[field] = [UnicodeText.TooManyMarksMessage];
+                return null;
+            }
+
             bytes = StrictUtf8.GetByteCount(value);
         }
         catch (ArgumentException)

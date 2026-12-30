@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using DeCakes.Application.Common;
 
 namespace DeCakes.Application.DesignRequests;
 
@@ -20,16 +21,16 @@ public static partial class DesignRequestValidator
     {
         var errors = new Dictionary<string, string[]>();
 
-        var title = NormalizeSingleLine(input.Title);
+        var title = Normalize(input.Title, "title", errors);
         if (title is null || title.Length > TitleMaxLength || HasControl(title, allowNewLines: false))
         {
-            errors["title"] = [$"Tiêu đề là bắt buộc, tối đa {TitleMaxLength} ký tự, không chứa ký tự điều khiển."];
+            errors.TryAdd("title", [$"Tiêu đề là bắt buộc, tối đa {TitleMaxLength} ký tự, không chứa ký tự điều khiển."]);
         }
 
-        var idea = Normalize(input.IdeaDescription);
+        var idea = Normalize(input.IdeaDescription, "ideaDescription", errors);
         if (idea is null || Encoding.UTF8.GetByteCount(idea) > IdeaDescriptionMaxBytes || HasControl(idea, allowNewLines: true))
         {
-            errors["ideaDescription"] = [$"Mô tả ý tưởng là bắt buộc, tối đa {IdeaDescriptionMaxBytes} byte UTF-8."];
+            errors.TryAdd("ideaDescription", [$"Mô tả ý tưởng là bắt buộc, tối đa {IdeaDescriptionMaxBytes} byte UTF-8."]);
         }
 
         ValidateMoney(input.BudgetMax, "budgetMax", required: true, errors);
@@ -49,10 +50,10 @@ public static partial class DesignRequestValidator
         }
         else if (size is null && input.Servings is null)
         {
-            errors["sizeDescription"] = ["Nhập ít nhất một trong hai: kích thước hoặc số phần ăn."];
+            errors.TryAdd("sizeDescription", ["Nhập ít nhất một trong hai: kích thước hoặc số phần ăn."]);
         }
 
-        var handoverNote = Normalize(input.HandoverNote);
+        var handoverNote = Normalize(input.HandoverNote, "handoverNote", errors);
         if (handoverNote is not null && (handoverNote.Length > HandoverNoteMaxLength || HasControl(handoverNote, allowNewLines: true)))
         {
             errors["handoverNote"] = [$"Ghi chú nhận/giao bánh tối đa {HandoverNoteMaxLength} ký tự, không chứa ký tự điều khiển ngoài xuống dòng và tab."];
@@ -128,7 +129,7 @@ public static partial class DesignRequestValidator
 
     private static string? OptionalSingleLine(string? raw, int maxLength, string field, string label, Dictionary<string, string[]> errors)
     {
-        var value = NormalizeSingleLine(raw);
+        var value = Normalize(raw, field, errors);
         if (value is not null && (value.Length > maxLength || HasControl(value, allowNewLines: false)))
         {
             errors[field] = [$"{label} tối đa {maxLength} ký tự, không chứa ký tự điều khiển."];
@@ -137,13 +138,14 @@ public static partial class DesignRequestValidator
         return value;
     }
 
-    private static string? Normalize(string? raw)
+    private static string? Normalize(string? raw, string field, Dictionary<string, string[]> errors)
     {
-        var value = raw?.Trim().Normalize(NormalizationForm.FormC);
-        return string.IsNullOrEmpty(value) ? null : value;
-    }
+        if (string.IsNullOrWhiteSpace(raw)) return null;
 
-    private static string? NormalizeSingleLine(string? raw) => Normalize(raw);
+        var value = UnicodeText.ToNfcOrNull(raw.Trim());
+        if (value is null) errors[field] = [UnicodeText.TooManyMarksMessage];
+        return value;
+    }
 
     private static bool HasControl(string value, bool allowNewLines) =>
         value.Any(c => char.IsControl(c) && !(allowNewLines && c is '\n' or '\r' or '\t'));

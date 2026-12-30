@@ -20,7 +20,13 @@ public static class ReasonText
         try
         {
             // UTF-16 lỗi (surrogate lẻ) sẽ bị driver thay bằng U+FFFD: từ chối thay vì lưu sai.
-            value = value.Normalize(NormalizationForm.FormC);
+            value = UnicodeText.ToNfcOrNull(value);
+            if (value is null)
+            {
+                errors[field] = [UnicodeText.TooManyMarksMessage];
+                return null;
+            }
+
             StrictUtf8.GetByteCount(value);
         }
         catch (ArgumentException)
