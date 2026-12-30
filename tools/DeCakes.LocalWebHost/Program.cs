@@ -17,11 +17,12 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using MySqlConnector;
 
 // Công cụ phát triển riêng, không nằm trong solution hoặc entry point của API triển khai.
+Console.OutputEncoding = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false); // Launcher đọc qua pipe dạng UTF-8.
 var root = new DirectoryInfo(AppContext.BaseDirectory);
 while (root is not null && !File.Exists(Path.Combine(root.FullName, "DeCakes.slnx"))) root = root.Parent;
 var repository = root?.FullName ?? throw new InvalidOperationException("Không tìm thấy repository backend.");
 if (args.Length is not (2 or 3) || !int.TryParse(args[1], out var parentPid)
-    || (args.Length == 3 && args[2] != "--sample-catalog"))
+    || (args.Length == 3 && args[2] is not ("--sample-catalog" or "--keep")))
     throw new InvalidOperationException("Công cụ này được khởi chạy bằng npm run dev:local trong FE.");
 var outputRoot = Path.GetFullPath(Path.Combine(repository, "TestResults", "local-web"));
 var outputDirectory = Path.GetFullPath(args[0]);
@@ -30,7 +31,8 @@ if (!outputDirectory.StartsWith(outputRoot + Path.DirectorySeparatorChar, String
     throw new InvalidOperationException("Thư mục chạy local không hợp lệ.");
 Directory.CreateDirectory(outputDirectory);
 using var parent = Process.GetProcessById(parentPid);
-var sampleCatalog = args.Length == 3;
+var sampleCatalog = args.Length == 3 && args[2] == "--sample-catalog";
+var keep = args.Length == 3 && args[2] == "--keep";
 var harnessBakeries = new Dictionary<long, (string Name, long OwnerId)>();
 var mysqlRoot = Path.GetFullPath(Path.Combine(repository, "..", ".local", "mysql84"));
 var mysqlDirectory = Directory.GetDirectories(mysqlRoot, "mysql-8.4.*-winx64")
@@ -39,6 +41,7 @@ var mysqlDirectory = Directory.GetDirectories(mysqlRoot, "mysql-8.4.*-winx64")
 var tlsDirectory = Path.Combine(mysqlRoot, "tls");
 var temporaryDirectory = Path.GetFullPath(Path.Combine(outputDirectory, "mysql-disposable-" + Guid.NewGuid().ToString("N")));
 var dataDirectory = Path.Combine(temporaryDirectory, "data");
+KeptData? kept = null;
 var stopFile = Path.Combine(outputDirectory, "stop.request");
 var exitCode = 1;
 Process? server = null;
@@ -71,9 +74,15 @@ try
     if (File.Exists(stopFile) || Directory.Exists(temporaryDirectory)
         || !temporaryDirectory.StartsWith(Path.GetFullPath(outputDirectory) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
         throw new InvalidOperationException("Temporary path guard failed.");
-    Directory.CreateDirectory(dataDirectory);
+    Directory.CreateDirectory(temporaryDirectory);
+    if (keep)
+    {
+        kept = KeptData.Open(Path.GetFullPath(Path.Combine(mysqlRoot, "..", "dev-data")));
+        dataDirectory = kept.DataDirectory;
+    }
+    if (kept is null || kept.IsNew) Directory.CreateDirectory(dataDirectory);
     var mysqld = Path.Combine(mysqlDirectory, "bin", "mysqld.exe");
-    using (var init = Process.Start(Command(mysqld, "--no-defaults", "--initialize-insecure",
+    if (kept is null || kept.IsNew) using (var init = Process.Start(Command(mysqld, "--no-defaults", "--initialize-insecure",
         "--basedir=" + mysqlDirectory, "--datadir=" + dataDirectory,
         "--log-error=" + Path.Combine(temporaryDirectory, "initialize.log")))!)
     {
@@ -84,18 +93,27 @@ try
         if (init.ExitCode != 0) throw new InvalidOperationException("MySQL initialization failed.");
     }
     var mysqlPort = FreePort();
-    server = Process.Start(Command(mysqld, "--no-defaults", "--no-monitor", "--basedir=" + mysqlDirectory,
+    // Mật khẩu root mới cho mỗi lượt. Dữ liệu giữ lại đã có mật khẩu cũ (không lưu ở đâu) nên MySQL tự đặt lại lúc khởi động
+    // bằng init-file trong thư mục tạm của lượt chạy; file bị xóa ngay khi MySQL sẵn sàng.
+    var password = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+    var initFile = Path.Combine(temporaryDirectory, "root.sql");
+    if (keep) await File.WriteAllTextAsync(initFile, $"ALTER USER 'root'@'localhost' IDENTIFIED BY '{password}';\n");
+    var serverCommand = Command(mysqld, "--no-defaults", "--no-monitor", "--basedir=" + mysqlDirectory,
         "--datadir=" + dataDirectory, "--port=" + mysqlPort, "--bind-address=127.0.0.1", "--mysqlx=OFF",
         "--require-secure-transport=ON", "--ssl-ca=" + Path.Combine(tlsDirectory, "ca.pem"),
         "--ssl-cert=" + Path.Combine(tlsDirectory, "server-cert.pem"),
         "--ssl-key=" + Path.Combine(tlsDirectory, "server-key.pem"),
-        "--log-error=" + Path.Combine(temporaryDirectory, "server.log")))!;
+        "--log-error=" + Path.Combine(temporaryDirectory, "server.log"));
+    if (keep) serverCommand.ArgumentList.Add("--init-file=" + initFile);
+    server = Process.Start(serverCommand)!;
+    kept?.Track(server);
     _ = server.StandardOutput.ReadToEndAsync();
     _ = server.StandardError.ReadToEndAsync();
     administrator = new MySqlConnectionStringBuilder
     {
         Server = "127.0.0.1", Port = (uint)mysqlPort, UserID = "root", Pooling = false,
         SslMode = MySqlSslMode.VerifyFull, SslCa = Path.Combine(tlsDirectory, "ca.pem"), ConnectionTimeout = 2,
+        Password = keep ? password : "",
     };
     var ready = false;
     for (var attempt = 0; attempt < 120 && !server.HasExited; attempt++)
@@ -113,18 +131,23 @@ try
                     throw new InvalidOperationException("Local server identity guard failed.");
                 Console.WriteLine("Local MySQL " + reader.GetString(0) + ": loopback/datadir/port verified, VerifyFull.");
             }
-            var password = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-            await using var change = new MySqlCommand("ALTER USER 'root'@'localhost' IDENTIFIED BY @password", connection);
-            change.Parameters.AddWithValue("@password", password);
-            await change.ExecuteNonQueryAsync();
-            administrator.Password = password;
+            if (!keep)
+            {
+                await using var change = new MySqlCommand("ALTER USER 'root'@'localhost' IDENTIFIED BY @password", connection);
+                change.Parameters.AddWithValue("@password", password);
+                await change.ExecuteNonQueryAsync();
+                administrator.Password = password;
+            }
             ready = true;
             break;
         }
         catch (MySqlException) { await Task.Delay(250); }
     }
+    File.Delete(initFile);
     if (!ready) throw new InvalidOperationException("MySQL readiness failed.");
-    fixture = new MySqlTestDatabase();
+    fixture = keep
+        ? new MySqlTestDatabase { KeepData = true, DatabaseName = "decakes_test_local", UserName = "dc_test_local" }
+        : new MySqlTestDatabase();
     var previous = Environment.GetEnvironmentVariable(MySqlTestSettings.AdminConnectionVariable);
     try
     {
@@ -159,6 +182,12 @@ try
                 "INSERT INTO bakery_members (bakery_id, user_id, member_role) VALUES (@b, @u, 'owner')", ("@b", bakeryId), ("@u", owner));
             harnessBakeries[bakeryId] = (name, owner);
         }
+    }
+
+    if (kept is not null)
+    {
+        if (kept.IsNew) await SeedKeptDataAsync(fixture);
+        kept.Commit();
     }
 
     var backendPassword = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
@@ -219,10 +248,10 @@ try
     }
     await File.WriteAllTextAsync(Path.Combine(outputDirectory, "manifest.json"), JsonSerializer.Serialize(new {
         ApiOrigin = $"https://localhost:{apiPort}", FrontendOrigin = "https://localhost:5174", MysqlPort = mysqlPort,
-        MailboxOrigin = $"https://localhost:{mailboxPort}", Kind = "decakes-disposable-local",
+        MailboxOrigin = $"https://localhost:{mailboxPort}", Kind = keep ? "decakes-persistent-local" : "decakes-disposable-local",
         SampleCatalog = sampleCatalog, BakeryHarness = sampleCatalog,
         Database = fixture.DatabaseName, BackendUser = fixture.UserName, Pid = Environment.ProcessId,
-        ServerVersion = fixture.ServerVersion, Target = "disposable-loopback-only", RealEmail = false,
+        ServerVersion = fixture.ServerVersion, Target = keep ? "persistent-loopback-only" : "disposable-loopback-only", RealEmail = false,
     }, new JsonSerializerOptions { WriteIndented = true }));
     Console.WriteLine("READY isolated API and MySQL; no persistent configuration changed.");
     while (!File.Exists(stopFile) && !cancelled.IsCancellationRequested && !parent.HasExited)
@@ -252,7 +281,8 @@ try
 }
 catch (Exception exception)
 {
-    Console.Error.WriteLine("Local frontend host failed: " + exception.GetType().Name + (exception is MySqlException mysql ? " " + mysql.Number : ""));
+    Console.Error.WriteLine("Local frontend host failed: " + (exception is KeptDataException ? exception.Message
+        : exception.GetType().Name + (exception is MySqlException mysql ? " " + mysql.Number : "")));
 }
 finally
 {
@@ -265,7 +295,7 @@ finally
         {
             await using var connection = new MySqlConnection(administrator.ConnectionString);
             await connection.OpenAsync();
-            await using (var check = new MySqlCommand("SELECT (SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name REGEXP '^decakes_test_'), (SELECT COUNT(*) FROM mysql.user WHERE user REGEXP '^dc_test_')", connection))
+            if (!keep) await using (var check = new MySqlCommand("SELECT (SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name REGEXP '^decakes_test_'), (SELECT COUNT(*) FROM mysql.user WHERE user REGEXP '^dc_test_')", connection))
             await using (var reader = await check.ExecuteReaderAsync())
             {
                 await reader.ReadAsync();
@@ -284,6 +314,7 @@ finally
         }
     }
     server?.Dispose();
+    kept?.Dispose();
     if (Directory.Exists(temporaryDirectory))
     {
         var resolved = Path.GetFullPath(temporaryDirectory);
@@ -293,9 +324,40 @@ finally
         Directory.Delete(resolved, recursive: true);
     }
     if (File.Exists(stopFile)) File.Delete(stopFile);
-    Console.WriteLine("Disposable MySQL/data/private environment cleaned.");
+    Console.WriteLine(kept is null ? "Disposable MySQL/data/private environment cleaned." : "MySQL local đã tắt. Dữ liệu được giữ tại " + kept.Root);
 }
 return exitCode;
+
+// Dữ liệu ban đầu của môi trường giữ lại. Tài khoản không có mật khẩu: người dùng tự đặt qua Quên mật khẩu và hộp thư local.
+// Giá gói theo quyết định 4.1. Tên có nhãn [LOCAL TEST]; is_demo=false để đi qua đúng bộ lọc Catalog thật.
+static async Task SeedKeptDataAsync(MySqlTestDatabase database)
+{
+    await database.AdminExecuteAsync(
+        "INSERT INTO users (email, full_name, system_role, status) VALUES ('admin@example.test', 'Quản trị viên local', 'admin', 'active')");
+    var plan = await database.AdminExecuteAsync(
+        "INSERT INTO subscription_plans (code, name, status, monthly_price, yearly_price) VALUES ('basic', 'Cơ bản', 'active', 600000, 6000000)");
+    foreach (var (name, email, city, address) in new[]
+             {
+                 ("[LOCAL TEST] Tiệm Hoa", "tiemhoa@example.test", "TP. Hồ Chí Minh", "1 Đường Thử Nghiệm"),
+                 ("[LOCAL TEST] Tiệm Mây", "tiemmay@example.test", "Hà Nội", "2 Đường Thử Nghiệm"),
+             })
+    {
+        var bakery = await database.SeedBakeryAsync(name, city: city, addressLine: address, phone: "0900000000");
+        var owner = await database.AdminExecuteAsync(
+            "INSERT INTO users (email, full_name, system_role, status) VALUES (@e, @n, 'bakery', 'active')", ("@e", email), ("@n", "Chủ " + name));
+        await database.AdminExecuteAsync(
+            "INSERT INTO bakery_members (bakery_id, user_id, member_role) VALUES (@b, @u, 'owner')", ("@b", bakery), ("@u", owner));
+        await database.AdminExecuteAsync(
+            "INSERT INTO bakery_subscriptions (bakery_id, plan_id, selected_by_user_id) VALUES (@b, @p, @u)", ("@b", bakery), ("@p", plan), ("@u", owner));
+        // Dài hơn 30 ngày thật để tiệm mẫu không hết hạn giữa lúc phát triển; tiệm do admin duyệt vẫn nhận đúng 30 ngày.
+        await database.AdminExecuteAsync(
+            """
+            INSERT INTO bakery_subscription_periods (bakery_id, plan_id, period_kind, starts_at, ends_at)
+            VALUES (@b, @p, 'trial', UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE, UTC_TIMESTAMP(3) + INTERVAL 1 YEAR)
+            """, ("@b", bakery), ("@p", plan));
+        await database.SeedCakeAsync(bakery, "[LOCAL TEST] Bánh hoa vani", referencePrice: 450000m, flavor: "Vani", sizeLabel: "20 cm");
+    }
+}
 
 sealed class LocalApiFactory(IConfiguration configuration, IMySqlConnectionFactory factory, IAccountEmailSender mailbox, string repository)
     : WebApplicationFactory<HealthController>
@@ -350,7 +412,7 @@ sealed class LocalMailbox(string frontendOrigin) : IAccountEmailSender
             + $"<a href=\"{E(m.Link)}\" rel=\"noreferrer\">Mở liên kết {E(m.Title.ToLowerInvariant())} #{m.Id}</a></article>"));
         return "<!doctype html><html lang=\"vi\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
             + "<title>Hộp thư kiểm thử local | DeCakes</title><style>body{font:1rem/1.6 system-ui;max-width:50rem;margin:2rem auto;padding:1rem}article{border:1px solid #aaa;padding:1rem;margin:1rem 0}a{overflow-wrap:anywhere}</style>"
-            + "<h1>Hộp thư kiểm thử local</h1><p>Chỉ có dữ liệu thử trên máy. Không gửi email thật. Tải lại trang để xem thư mới. Dừng môi trường sẽ xóa toàn bộ thư và dữ liệu thử.</p>"
+            + "<h1>Hộp thư kiểm thử local</h1><p>Chỉ có dữ liệu thử trên máy. Không gửi email thật. Tải lại trang để xem thư mới. Dừng môi trường sẽ xóa toàn bộ thư.</p>"
             + (messages.Length == 0 ? "<p>Chưa có thư.</p>" : messages) + "</html>";
     }
 

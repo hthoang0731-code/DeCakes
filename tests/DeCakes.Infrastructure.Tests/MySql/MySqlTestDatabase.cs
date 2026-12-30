@@ -18,9 +18,18 @@ public sealed class MySqlTestDatabase : IAsyncLifetime
     // Catalog dùng tài khoản chỉ đọc; các luồng ghi giữ đúng quyền backend nguồn.
     public bool CatalogReadOnly { get; init; }
 
-    public string DatabaseName { get; } = MySqlTestSettings.DatabasePrefix + Guid.NewGuid().ToString("N")[..12];
+    /// <summary>
+    /// Giữ database sau khi dừng và mở lại lần sau (công cụ LocalWebHost). Database đã có thì chỉ chạy migration còn thiếu;
+    /// tài khoản backend được tạo lại mỗi lần với quyền và mật khẩu mới. Cần đặt DatabaseName và UserName cố định.
+    /// </summary>
+    public bool KeepData { get; init; }
 
-    public string UserName { get; } = MySqlTestSettings.UserPrefix + Guid.NewGuid().ToString("N")[..12];
+    /// <summary>Chỉ nạp migration tới version này; dùng để kiểm thử nâng cấp trên dữ liệu có sẵn.</summary>
+    public int MaxVersion { get; init; } = int.MaxValue;
+
+    public string DatabaseName { get; init; } = MySqlTestSettings.DatabasePrefix + Guid.NewGuid().ToString("N")[..12];
+
+    public string UserName { get; init; } = MySqlTestSettings.UserPrefix + Guid.NewGuid().ToString("N")[..12];
 
     public string ServerVersion { get; private set; } = "";
 
@@ -44,6 +53,7 @@ public sealed class MySqlTestDatabase : IAsyncLifetime
             throw new InvalidOperationException("Tên database kiểm thử không hợp lệ.");
         }
 
+        var exists = false;
         await using (var connection = new MySqlConnection(_admin.ConnectionString))
         {
             await connection.OpenAsync();
@@ -53,7 +63,17 @@ public sealed class MySqlTestDatabase : IAsyncLifetime
                 throw new InvalidOperationException($"Cần MySQL {MySqlTestSettings.RequiredServerVersionPrefix}x, server là {ServerVersion}.");
             }
 
-            await ExecuteAsync(connection, $"CREATE DATABASE `{DatabaseName}` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
+            if (KeepData)
+            {
+                await using var find = Command(
+                    connection, "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = @name", ("@name", DatabaseName));
+                exists = Convert.ToInt64(await find.ExecuteScalarAsync()) == 1;
+            }
+
+            if (!exists)
+            {
+                await ExecuteAsync(connection, $"CREATE DATABASE `{DatabaseName}` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
+            }
         }
 
         var adminInDatabase = new MySqlConnectionStringBuilder(_admin.ConnectionString)
@@ -74,7 +94,16 @@ public sealed class MySqlTestDatabase : IAsyncLifetime
                 }
             }
 
-            foreach (var file in new[] { SchemaScript.SchemaFile, SchemaScript.ProceduresFile }.Concat(SchemaScript.MigrationFiles))
+            var applied = 0;
+            if (exists)
+            {
+                await using var version = new MySqlCommand("SELECT MAX(version) FROM schema_migrations", connection);
+                applied = Convert.ToInt32(await version.ExecuteScalarAsync());
+            }
+
+            var install = exists ? Array.Empty<string>() : [SchemaScript.SchemaFile, SchemaScript.ProceduresFile];
+            var migrations = SchemaScript.MigrationFiles.Where(file => SchemaScript.VersionOf(file) > applied && SchemaScript.VersionOf(file) <= MaxVersion);
+            foreach (var file in install.Concat(migrations))
             {
                 foreach (var statement in SqlScriptSplitter.Split(SchemaScript.LoadSanitized(file)))
                 {
@@ -88,6 +117,11 @@ public sealed class MySqlTestDatabase : IAsyncLifetime
         {
             await connection.OpenAsync();
             var password = Convert.ToBase64String(RandomNumberGenerator.GetBytes(24));
+            if (KeepData)
+            {
+                await ExecuteAsync(connection, $"DROP USER IF EXISTS '{UserName}'@'%'");
+            }
+
             await ExecuteAsync(connection, $"CREATE USER '{UserName}'@'%' IDENTIFIED BY @password", ("@password", password));
             var grants = CatalogReadOnly
                 ? new[] { $"GRANT SELECT ON `{DatabaseName}`.* TO '{UserName}'@'%'" }
@@ -207,6 +241,11 @@ public sealed class MySqlTestDatabase : IAsyncLifetime
         }
 
         MySqlConnection.ClearAllPools();
+        if (KeepData)
+        {
+            return;
+        }
+
         await using var connection = new MySqlConnection(_admin.ConnectionString);
         await connection.OpenAsync();
         if (MySqlTestSettings.IsTestDatabaseName(DatabaseName))

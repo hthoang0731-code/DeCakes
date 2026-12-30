@@ -49,6 +49,12 @@ public static partial class SchemaScript
         OrderLifecycleMigrationFile,
     };
 
+    /// <summary>Số version trong tên file migration, vd. 11 với V011__order_lifecycle.sql.</summary>
+    public static int VersionOf(string migrationFile) =>
+        int.Parse(Path.GetFileName(migrationFile).AsSpan(1, 3), System.Globalization.CultureInfo.InvariantCulture);
+
+    public static int LatestVersion => MigrationFiles.Max(VersionOf);
+
     public static IEnumerable<string> GrantFiles =>
     [
         GrantsFile,
