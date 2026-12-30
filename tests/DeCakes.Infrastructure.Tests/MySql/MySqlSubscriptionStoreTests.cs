@@ -304,6 +304,58 @@ public class MySqlSubscriptionStoreTests(MySqlTestDatabase database)
     }
 
     [MySqlFact]
+    public async Task Paying_a_link_of_the_previous_plan_makes_that_plan_the_selected_one()
+    {
+        var now = await DbNowAsync();
+        var onboarding = new MySqlBakeryOnboardingStore(database.Factory);
+        var (paymentId, orderCode, owner, bakery) = await PendingPaymentAsync(accessTo: now.AddDays(-2));
+        var (_, payment) = await Store.FindPaymentAsync(owner, bakery, paymentId, Ct);
+        var paidPlan = payment!.PlanId;
+        var otherPlan = await PlanAsync();
+        Assert.Equal(OwnerActionOutcome.Succeeded, await onboarding.SelectPlanAsync(owner, bakery, otherPlan, now, Ct));
+
+        Assert.Equal(PaymentApplyOutcome.Activated, await Store.ApplyVerifiedPaymentAsync(Notice(orderCode), now, Ct));
+
+        Assert.Equal(paidPlan, (await Store.FindStatusAsync(owner, bakery, Ct))!.Plan!.PlanId);
+        Assert.Equal(paidPlan, Convert.ToInt64(await database.AdminScalarAsync(
+            "SELECT plan_id FROM bakery_subscription_periods WHERE payment_id = @p", ("@p", paymentId))));
+        Assert.Equal(OwnerActionOutcome.PlanChangeNotAllowed, await onboarding.SelectPlanAsync(owner, bakery, otherPlan, now, Ct));
+    }
+
+    [MySqlFact]
+    public async Task Payment_applied_during_a_plan_change_waits_without_deadlock_and_wins()
+    {
+        var now = await DbNowAsync();
+        var (paymentId, orderCode, owner, bakery) = await PendingPaymentAsync(accessTo: now.AddDays(-2));
+        var (_, payment) = await Store.FindPaymentAsync(owner, bakery, paymentId, Ct);
+        var otherPlan = await PlanAsync();
+
+        // Cùng thứ tự khóa với SelectPlanAsync: bakeries rồi bakery_subscriptions; webhook đến ở giữa hai bước.
+        await using var holder = await database.AdminFactory.OpenConnectionAsync(Ct);
+        await using var transaction = await holder.BeginTransactionAsync(Ct);
+        await using (var lockBakery = new MySqlCommand("SELECT id FROM bakeries WHERE id = @b FOR UPDATE", holder, transaction))
+        {
+            lockBakery.Parameters.AddWithValue("@b", bakery);
+            await lockBakery.ExecuteScalarAsync(Ct);
+        }
+
+        var apply = Task.Run(() => Store.ApplyVerifiedPaymentAsync(Notice(orderCode), now, Ct));
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        Assert.False(apply.IsCompleted);
+        await using (var change = new MySqlCommand("UPDATE bakery_subscriptions SET plan_id = @p WHERE bakery_id = @b", holder, transaction))
+        {
+            change.Parameters.AddWithValue("@p", otherPlan);
+            change.Parameters.AddWithValue("@b", bakery);
+            await change.ExecuteNonQueryAsync(Ct);
+        }
+
+        await transaction.CommitAsync(Ct);
+
+        Assert.Equal(PaymentApplyOutcome.Activated, await apply);
+        Assert.Equal(payment!.PlanId, (await Store.FindStatusAsync(owner, bakery, Ct))!.Plan!.PlanId);
+    }
+
+    [MySqlFact]
     public async Task Duplicate_and_concurrent_webhooks_extend_exactly_once()
     {
         var (_, orderCode, _, bakery) = await PendingPaymentAsync();

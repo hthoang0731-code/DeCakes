@@ -409,7 +409,7 @@ Cần [V004](database/migrations/V004__bakery_onboarding.sql) + [grants](databas
 | `GET /api/subscription-plans` | công khai | Gói `active`; giá null = chưa định giá |
 | `GET .../bakeries/{id}/profile` | owner, staff | Hồ sơ, gói đã chọn, quyết định review gần nhất, `missingForSubmit` |
 | `PUT .../bakeries/{id}/profile` | owner | Chỉ khi `draft`; lưu được khi chưa đủ thông tin. Khác `draft` → 409 `PROFILE_STATUS_NOT_ALLOWED` |
-| `PUT .../bakeries/{id}/subscription/plan` `{ planId }` | owner | Đổi tự do trước khi duyệt; khi còn kỳ sử dụng → 409 `PLAN_CHANGE_NOT_ALLOWED`; gói không mở → 404 `PLAN_NOT_FOUND`; hồ sơ `rejected` → 409 |
+| `PUT .../bakeries/{id}/subscription/plan` `{ planId }` | owner | Đổi tự do trước khi duyệt; khi còn kỳ sử dụng → 409 `PLAN_CHANGE_NOT_ALLOWED`; trả tiền bằng link của gói chọn trước đó thì gói đã chọn đổi theo gói vừa trả; gói không mở → 404 `PLAN_NOT_FOUND`; hồ sơ `rejected` → 409 |
 | `POST .../bakeries/{id}/profile/submit` | owner, email đã xác minh | Cần `name`, `addressLine`, `city`, `phone` và gói đang mở → `pending_review`. Thiếu → 409 `PROFILE_INCOMPLETE` + `missing`; không phải `draft` → 409 `PROFILE_NOT_DRAFT` |
 | `GET .../bakeries/{id}/reviews` | owner, staff | Lịch sử gửi duyệt/quyết định (không có id người xử lý) |
 | `GET/DELETE .../bakeries/{id}/members[/{userId}]` | owner | Gỡ staff → `removed` (giữ lịch sử, mất quyền ở request kế tiếp); không gỡ owner (409 `CANNOT_REMOVE_OWNER`) |

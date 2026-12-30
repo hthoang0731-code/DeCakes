@@ -12,8 +12,8 @@ namespace DeCakes.Infrastructure.Subscriptions;
 /// <summary>
 /// Giao dịch phí sử dụng và kỳ trả phí (migrations/V005__subscription_payments.sql). Transaction của ứng dụng, không gọi 6
 /// procedure nghiệp vụ. Thứ tự khóa khi tạo giao dịch: bakeries rồi bakery_subscriptions; khi xử lý thanh toán:
-/// subscription_payments rồi bakery_subscriptions (tuần tự hóa các thanh toán của cùng tiệm) rồi
-/// bakery_subscription_periods. Webhook lặp bị chặn bởi trạng thái paid dưới khóa và UNIQUE(payment_id) của kỳ.
+/// subscription_payments, bakeries (cùng thứ tự với đổi gói, tránh deadlock), bakery_subscriptions (tuần tự hóa các thanh
+/// toán của cùng tiệm) rồi bakery_subscription_periods. Webhook lặp bị chặn bởi trạng thái paid dưới khóa và UNIQUE(payment_id) của kỳ.
 /// </summary>
 public sealed class MySqlSubscriptionStore(IMySqlConnectionFactory connectionFactory) : ISubscriptionStore
 {
@@ -220,6 +220,12 @@ public sealed class MySqlSubscriptionStore(IMySqlConnectionFactory connectionFac
             return PaymentApplyOutcome.Mismatch;
         }
 
+        await using (var lockBakery = Command(connection, transaction,
+                         "SELECT id FROM bakeries WHERE id = @bakeryId FOR SHARE", ("@bakeryId", bakeryId)))
+        {
+            await lockBakery.ExecuteScalarAsync(cancellationToken);
+        }
+
         await using (var lockSubscription = Command(connection, transaction,
                          "SELECT bakery_id FROM bakery_subscriptions WHERE bakery_id = @bakeryId FOR UPDATE", ("@bakeryId", bakeryId)))
         {
@@ -243,6 +249,20 @@ public sealed class MySqlSubscriptionStore(IMySqlConnectionFactory connectionFac
                          ("@paymentId", id), ("@now", now)))
         {
             await period.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        // Link của gói cũ vẫn trả được sau khi chủ tiệm chọn gói khác: gói đã chọn theo gói vừa trả tiền, vì còn kỳ sử dụng
+        // thì chủ tiệm không tự đổi lại được. updated_at luôn tăng như khi chọn gói.
+        await using (var syncPlan = Command(connection, transaction,
+                         """
+                         UPDATE bakery_subscriptions bs JOIN subscription_payments p ON p.id = @paymentId
+                            SET bs.plan_id = p.plan_id, bs.selected_by_user_id = p.created_by_user_id,
+                                bs.updated_at = GREATEST(@now, bs.updated_at + INTERVAL 1000 MICROSECOND)
+                          WHERE bs.bakery_id = @bakeryId AND bs.plan_id <> p.plan_id
+                         """,
+                         ("@paymentId", id), ("@bakeryId", bakeryId), ("@now", now)))
+        {
+            await syncPlan.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await using (var paid = Command(connection, transaction,
